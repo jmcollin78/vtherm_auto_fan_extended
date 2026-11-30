@@ -11,6 +11,8 @@ underlying climate.
 
 from __future__ import annotations
 
+import time
+
 import re
 from typing import Any, TYPE_CHECKING
 
@@ -77,6 +79,7 @@ class AutoFanFeatureManager:
         self._exclusion_patterns: list[re.Pattern[str]] = []
 
         self._active_listener: list = []
+        self._last_mode_change_time: float = 0.0
 
     # ------------------------------------------------------------------
     # Lifecycle (InterfaceFeatureManager contract)
@@ -280,7 +283,9 @@ class AutoFanFeatureManager:
         target = self._vtherm.regulated_target_temperature
         if target is None:
             target = self._vtherm.target_temperature
-        current = self._vtherm.current_temperature
+        current = getattr(self._vtherm, "ema_temperature", None)
+        if current is None:
+            current = self._vtherm.current_temperature
         if target is None or current is None:
             return False
 
@@ -289,7 +294,13 @@ class AutoFanFeatureManager:
         rest_mode = self._rest_mode()
         hvac_mode = self._vtherm.vtherm_hvac_mode
 
-        selected = select_fan_mode(dtemp, thresholds, rest_mode, hvac_mode)
+        selected = select_fan_mode(
+            dtemp,
+            thresholds,
+            rest_mode,
+            hvac_mode,
+            current_mode=self._last_sent_fan_mode,
+        )
         self._last_dtemp = dtemp
         self._selected_fan_mode = selected
 
@@ -322,6 +333,17 @@ class AutoFanFeatureManager:
                 return False
 
         if selected != self._last_sent_fan_mode:
+            now = time.monotonic()
+            # Prevent rapid toggling: ensure at least 60 seconds between fan speed changes
+            if self._last_sent_fan_mode is not None and (now - self._last_mode_change_time) < 60.0:
+                _LOGGER.debug(
+                    "%s - Auto fan change to '%s' throttled (elapsed: %.1fs < 60s)",
+                    self,
+                    selected,
+                    now - self._last_mode_change_time,
+                )
+                return False
+
             write_event_log(
                 _LOGGER,
                 self._vtherm,
@@ -330,6 +352,7 @@ class AutoFanFeatureManager:
             )
             await self._vtherm.async_set_underlying_fan_mode(selected)
             self._last_sent_fan_mode = selected
+            self._last_mode_change_time = now
             self._update_sensor(selected)
             return True
 

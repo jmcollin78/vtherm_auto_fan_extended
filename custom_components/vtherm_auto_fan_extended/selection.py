@@ -102,18 +102,25 @@ def compute_default_rest_mode(fan_modes: list[str]) -> str | None:
     return fan_modes[0]
 
 
+DEFAULT_HYSTERESIS = 0.2
+
+
 def select_fan_mode(
     dtemp: float,
     thresholds: dict[str, float],
     rest_mode: str | None,
     hvac_mode: str | None,
+    current_mode: str | None = None,
+    hysteresis: float = DEFAULT_HYSTERESIS,
 ) -> str | None:
     """Select the fan_mode to apply from the temperature gap.
 
     - Applies the heating/cooling coherence guard (never push the fan against
       the current need), returning the rest mode in that case.
     - Otherwise selects, among the modes whose threshold is strictly positive,
-      the one with the greatest threshold lower than or equal to ``|dtemp|``.
+      the one with the greatest threshold lower than or equal to |dtemp|.
+    - Applies a deadband/hysteresis to the currently active fan mode to prevent
+      rapid toggling (hunting) when the temperature oscillates near a threshold.
     - Falls back to the rest mode when no active threshold qualifies.
     """
     if (
@@ -124,13 +131,16 @@ def select_fan_mode(
         return rest_mode
 
     abs_dtemp = abs(dtemp)
-    best_mode: str | None = None
-    best_threshold = THRESHOLD_DISABLED
+    active = [(mode, threshold) for mode, threshold in thresholds.items() if threshold > THRESHOLD_DISABLED]
+    active.sort(key=lambda item: item[1])
 
-    for mode, threshold in thresholds.items():
-        if threshold > THRESHOLD_DISABLED and threshold <= abs_dtemp:
-            if best_mode is None or threshold > best_threshold:
-                best_mode = mode
-                best_threshold = threshold
+    if not active:
+        return rest_mode
+
+    best_mode: str | None = None
+    for mode, threshold in active:
+        effective_threshold = threshold - (hysteresis if mode == current_mode else 0.0)
+        if abs_dtemp >= effective_threshold:
+            best_mode = mode
 
     return best_mode if best_mode is not None else rest_mode
