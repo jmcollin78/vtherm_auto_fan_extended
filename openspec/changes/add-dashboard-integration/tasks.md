@@ -45,20 +45,20 @@
 ## 7. Bundle and distribution
 
 - [x] 7.1 Build the bundle into `custom_components/vtherm_auto_fan_extended/www/` and confirm the SDK is embedded and `emptyOutDir` does not wipe neighbouring assets. Verify `rtk proxy npm --prefix ui run build` then `rtk proxy npx --prefix ui tsc --noEmit` and inspect the emitted imports.
-- [ ] 7.2 Commit the built bundle alongside its sources, since no workflow installs Node. Verify `rtk git diff --exit-code -- custom_components/vtherm_auto_fan_extended/www/` is clean after a rebuild and that `hacs.json` still ships the component.
-- [ ] 7.3 Confirm the emitted bundle is reproducible by rebuilding and diffing. Verify the same `rtk git diff --exit-code` command twice.
+- [x] 7.2 Commit the built bundle alongside its sources, since no workflow installs Node. Verify `rtk git diff --exit-code -- custom_components/vtherm_auto_fan_extended/www/` is clean after a rebuild and that `hacs.json` still ships the component.
+- [x] 7.3 Confirm the emitted bundle is reproducible by rebuilding and diffing. Verify the same `rtk git diff --exit-code` command twice.
 
 ## 8. Documentation
 
-- [ ] 8.1 Document the dashboard integration in the technical docs: registration, version range, widget, card scope, permission required and the reload consequence of a patterns change. Verify every command and value quoted in the page matches the code.
-- [ ] 8.2 Document the two commands, their payloads and their per-field error codes, and cross-check them against `tests/test_websocket_api.py`. Verify the documented payload keys match the handler.
-- [ ] 8.3 Update the changelog under an `Unreleased` header consistent with the manifest version. Verify the header and the version agree.
+- [x] 8.1 Document the dashboard integration in the technical docs: registration, version range, widget, card scope, permission required and the reload consequence of a patterns change. Verify every command and value quoted in the page matches the code.
+- [x] 8.2 Document the two commands, their payloads and their per-field error codes, and cross-check them against `tests/test_websocket_api.py`. Verify the documented payload keys match the handler.
+- [x] 8.3 Update the changelog under an `Unreleased` header consistent with the manifest version. Verify the header and the version agree.
 
 ## 9. Integration checks
 
-- [ ] 9.1 Run the full Python suite and confirm no regression. Verify with `rtk proxy .venv/bin/python -m pytest tests/`.
-- [ ] 9.2 Run the UI suite and the typecheck. Verify with `rtk proxy npm --prefix ui test` and `rtk proxy npm --prefix ui run typecheck`.
-- [ ] 9.3 Run `rtk openspec validate --strict add-dashboard-integration` and confirm no warning remains.
+- [x] 9.1 Run the full Python suite and confirm no regression. Verify with `rtk proxy .venv/bin/python -m pytest tests/`.
+- [x] 9.2 Run the UI suite and the typecheck. Verify with `rtk proxy npm --prefix ui test` and `rtk proxy npm --prefix ui run typecheck`.
+- [x] 9.3 Run `rtk openspec validate --strict add-dashboard-integration` and confirm no warning remains.
 - [ ] 9.4 Record the manual acceptance observations on a test instance: widget values on an enabled and a disabled thermostat, a refused save, a successful save with an unchanged target, and a patterns change that reconciles the thresholds. Verify by quoting what was observed, not by ticking the boxes.
 
 ## Workflow follow-up
