@@ -1,0 +1,129 @@
+# auto-fan-entities Specification
+
+## Purpose
+
+Define the entities the plugin creates on the target VTherm device: the
+per-`fan_mode` thresholds, the rest-mode selector, the enable switch and the
+current-`fan_mode` sensor, together with their state restoration and their
+wiring to the feature manager.
+
+## Requirements
+
+### Requirement: Rest mode select entity
+
+The plugin SHALL create a single `select` entity holding the `fan_mode` applied
+when no threshold is reached.
+
+Its options SHALL be exactly the `fan_modes` currently exposed by the underlying
+climate, and it SHALL be a restorable config entity bound to the VTherm device.
+A restored option SHALL be kept only when it is still an available `fan_mode`.
+
+#### Scenario: Options follow the underlying fan modes
+
+- **WHEN** the underlying exposes `fan_modes = [on_low, on_high, auto_low, auto_high, off]`
+- **THEN** the rest-mode select offers exactly those five options
+
+#### Scenario: Rest mode restored across restarts
+
+- **WHEN** the user selects `off` as rest mode
+- **AND** Home Assistant restarts with `off` still available
+- **THEN** the rest mode is restored to `off`
+
+#### Scenario: Restored option no longer available
+
+- **WHEN** the restored option is not in the underlying `fan_modes`
+- **THEN** the entity ignores it and uses the computed default rest mode
+
+### Requirement: Auto fan enable switch
+
+The plugin SHALL create a single `switch` entity that enables or disables the
+auto fan without discarding the threshold configuration, and that restores its
+state across restarts.
+
+When the switch is off, the manager SHALL stop driving the `fan_mode` of the
+underlying climate.
+
+#### Scenario: Disabling keeps the configuration
+
+- **WHEN** the user turns the enable switch off
+- **THEN** the manager no longer sends `fan_mode` commands
+- **AND** the threshold values and the rest mode are preserved
+
+#### Scenario: Enable state restored
+
+- **WHEN** the auto fan was disabled before a restart
+- **THEN** the switch is restored to off after the restart
+
+#### Scenario: Default enabled on first creation
+
+- **WHEN** the switch is created for the first time
+- **THEN** it is on by default
+
+### Requirement: Current fan_mode sensor
+
+The plugin SHALL create a single `sensor` entity exposing the `fan_mode` last
+actually sent to the underlying climate by the manager.
+
+The sensor SHALL:
+- have no entity category, so it appears in the "Sensors" section of the VTherm
+  device;
+- be restorable, keeping the last sent value across restarts;
+- be enabled by default;
+- keep its last sent value when the auto fan is disabled, rather than being
+  reset.
+
+#### Scenario: Sensor reflects the sent fan_mode
+
+- **WHEN** the manager sends `on_high` to the underlying climate
+- **THEN** the current-`fan_mode` sensor state becomes `on_high`
+
+#### Scenario: Value preserved when disabled
+
+- **WHEN** the auto fan is disabled
+- **THEN** the sensor keeps its last sent value
+
+#### Scenario: Value restored after restart
+
+- **WHEN** the last sent `fan_mode` was `on_low` before a restart
+- **THEN** the sensor is restored to `on_low` after the restart
+
+### Requirement: Entities attached to the VTherm device
+
+All plugin entities SHALL be attached to the device of the target VTherm without
+copying its identifiers, so Home Assistant keeps a single config-entry owner per
+device.
+
+Entity linking SHALL self-heal: when the VTherm device cannot be resolved yet,
+the plugin SHALL retry on a later cycle instead of failing.
+
+#### Scenario: Entities appear on the VTherm device
+
+- **WHEN** the plugin entities are created
+- **THEN** they are attached to the existing VTherm device
+- **AND** the plugin config entry does not become a second owner of that device
+
+#### Scenario: Device not resolvable yet
+
+- **WHEN** the VTherm device is not registered yet when entities are created
+- **THEN** the plugin retries the link on a later cycle
+
+### Requirement: Entity creation self-heals
+
+The plugin SHALL attempt entity creation at each cycle, so entities appear as
+soon as their prerequisites are met.
+
+The switch and the sensor do not depend on the `fan_modes` and SHALL be created
+as soon as their platform callbacks are registered. The threshold numbers and
+the rest-mode select additionally require the underlying `fan_modes`.
+
+#### Scenario: Underlying publishes fan modes late
+
+- **WHEN** the underlying climate publishes its `fan_modes` after several cycles
+- **THEN** the threshold numbers and the rest-mode select are created at that
+  moment
+- **AND** the switch and the sensor were already created
+
+#### Scenario: Entities are created only once
+
+- **WHEN** entity creation runs again on a later cycle
+- **THEN** the already created entities are not duplicated
