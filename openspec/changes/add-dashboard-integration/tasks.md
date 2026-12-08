@@ -61,6 +61,32 @@
 - [x] 9.3 Run `rtk openspec validate --strict add-dashboard-integration` and confirm no warning remains.
 - [ ] 9.4 Record the manual acceptance observations on a test instance: widget values on an enabled and a disabled thermostat, a refused save, a successful save with an unchanged target, and a patterns change that reconciles the thresholds. Verify by quoting what was observed, not by ticking the boxes.
 
+  **Attempted, not satisfied.** A live Home Assistant instance was reachable and is recorded
+  here for whoever resumes this task, but it does not run this change, so none of the five
+  observations could be made. It was left unticked deliberately: the task requires quoting what
+  was observed, and nothing of the new behaviour was observable.
+
+  What the instance actually reported:
+
+  - Entry point: Home Assistant `2026.12.1`, `vtherm_dashboard` loaded at `v0.3.1`.
+  - Deployed build: the manifest served by the integration reads `"version": "0.1.2"` — the
+    release published before this change, not the `0.2.0` this branch prepares.
+  - The new WebSocket surface is absent: `vtherm_auto_fan_extended/config/get` answers
+    `Unknown command`.
+  - The `auto_fan` attribute section exists, but only in its pre-change shape:
+    `{"enabled": true, "current_gap": null, "selected_fan_mode": null, "sent_fan_mode": null,
+    "rest_mode": null, "thresholds": {}}` on `climate.thermostat_chambre`, whose switch
+    `switch.thermostat_chambre_auto_fan` reads `on`.
+  - No threshold entity carries a value, so no `fan_mode` is available to observe:
+    all seven `number.thermostat_chambre_fan_mode_threshold_*` entities read `unavailable`
+    (with `restored: true`).
+
+  The five required observations remain outstanding: widget values on an enabled and on a
+  disabled thermostat, a refused save, a successful save with an unchanged target, and a
+  patterns change that reconciles the thresholds. They need `0.2.0` installed on a test
+  instance, which was not done here because deploying to a live installation is the owner's
+  decision.
+
 ## Workflow follow-up
 
 - Archive the change once the review requirements are satisfied, then verify the archived result.
