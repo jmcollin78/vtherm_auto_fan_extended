@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import pytest
 
+from custom_components.vtherm_auto_fan_extended.const import ATTR_AUTO_FAN_SECTION
 from custom_components.vtherm_auto_fan_extended.manager import AutoFanFeatureManager
-from custom_components.vtherm_auto_fan_extended.registry import entity_bucket
+from custom_components.vtherm_auto_fan_extended.registry import entity_bucket, managers
 
 
 class FakeUnits:
@@ -83,13 +84,25 @@ class FakeRuntime:
         self.current_temperature = current
         self.vtherm_hvac_mode = hvac_mode
         self.sent_fan_modes: list[str] = []
+        # Mirrors BaseThermostat._attr_extra_state_attributes, which the real
+        # thermostat uses as the published attribute dict.
+        self._attr_extra_state_attributes: dict = {}
 
     async def async_set_underlying_fan_mode(self, fan_mode: str) -> None:
         """Record the fan mode sent to the underlying."""
         self.sent_fan_modes.append(fan_mode)
 
     def update_custom_attributes(self) -> None:
-        """No-op stub."""
+        """Rebuild the attribute dict like the real thermostat does.
+
+        The real thermostat replaces the whole dict and then lets every
+        registered manager republish its own section.
+        """
+        self._attr_extra_state_attributes = {}
+        for manager in managers(self.hass).values():
+            publish = getattr(manager, "add_custom_attributes", None)
+            if callable(publish):
+                publish(self._attr_extra_state_attributes)
 
     def async_write_ha_state(self) -> None:
         """No-op stub."""
@@ -234,4 +247,147 @@ def test_add_custom_attributes_section() -> None:
     section = attrs["auto_fan"]
     assert section["enabled"] is True
     assert section["rest_mode"] == "off"
+    assert section["thresholds"] == ON_OFF_THRESHOLDS
+
+
+def test_section_is_published_from_post_init() -> None:
+    """The section exists as soon as the manager is created."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    assert runtime._attr_extra_state_attributes == {}  # noqa: SLF001
+
+    manager.post_init({})
+
+    assert ATTR_AUTO_FAN_SECTION in runtime._attr_extra_state_attributes  # noqa: SLF001
+
+
+def test_section_is_published_before_any_evaluation() -> None:
+    """The section is readable before the first evaluation ran."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    manager.post_init({})
+
+    section = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION]  # noqa: SLF001
+    assert section["current_gap"] is None
+    assert section["selected_fan_mode"] is None
+    assert section["sent_fan_mode"] is None
+
+
+def test_section_uses_a_single_top_level_key() -> None:
+    """Publishing does not create a parallel representation of the values."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    manager.post_init({})
+    manager.add_custom_attributes(runtime._attr_extra_state_attributes)  # noqa: SLF001
+
+    assert list(runtime._attr_extra_state_attributes) == [ATTR_AUTO_FAN_SECTION]  # noqa: SLF001
+
+
+def test_section_published_without_attribute_dict_is_a_noop() -> None:
+    """A runtime without the attribute dict does not break the registration."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    del runtime._attr_extra_state_attributes  # noqa: SLF001
+
+    manager.post_init({})
+
+    assert managers(runtime.hass)[runtime.unique_id] is manager
+
+
+#: Every key the dashboard may read from the section.
+SECTION_KEYS = {
+    "enabled",
+    "current_gap",
+    "selected_fan_mode",
+    "sent_fan_mode",
+    "rest_mode",
+    "thresholds",
+}
+
+
+def _setup_without_entities(
+    fan_modes: list[str],
+) -> tuple[AutoFanFeatureManager, FakeRuntime]:
+    """Build a manager whose entities have not been created yet."""
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, fan_modes, 23.0, 20.0, "heat")
+    manager = AutoFanFeatureManager(runtime, hass)
+    return manager, runtime
+
+
+def test_section_declares_every_key_before_any_evaluation() -> None:
+    """Every documented key exists before the first evaluation."""
+    manager, runtime = _setup_without_entities(ON_OFF_MODES)
+
+    manager.post_init({})
+
+    section = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION]  # noqa: SLF001
+    assert set(section) == SECTION_KEYS
+
+
+def test_missing_threshold_is_explicit_and_not_zero() -> None:
+    """A threshold with no entity is unknown, not missing and not inactive."""
+    manager, runtime = _setup_without_entities(ON_OFF_MODES)
+
+    manager.post_init({})
+
+    thresholds = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION][  # noqa: SLF001
+        "thresholds"
+    ]
+    assert set(thresholds) == set(ON_OFF_MODES)
+    for fan_mode, threshold in thresholds.items():
+        assert threshold is None, fan_mode
+        assert threshold != 0, fan_mode
+
+
+async def test_unknown_threshold_is_not_read_as_inactive() -> None:
+    """An unknown threshold never activates its fan mode."""
+    manager, runtime = _setup_without_entities(ON_OFF_MODES)
+    bucket = entity_bucket(runtime.hass, runtime.unique_id)
+    bucket["select"] = FakeSelect("off")
+    bucket["switch"] = FakeSwitch()
+
+    changed = await manager._evaluate()  # noqa: SLF001
+
+    assert changed is True
+    assert runtime.sent_fan_modes == ["off"]
+
+
+async def test_zero_threshold_stays_inactive_not_unknown() -> None:
+    """A threshold of 0 keeps meaning 'inactive', never 'unknown'."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+
+    manager.post_init({})
+
+    thresholds = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION][  # noqa: SLF001
+        "thresholds"
+    ]
+    assert thresholds == ON_OFF_THRESHOLDS
+    assert thresholds["on_low"] == 1.0
+    assert thresholds["auto_low"] == 0.0
+    assert thresholds["auto_low"] is not None
+
+
+async def test_on_config_changed_refreshes_the_published_section() -> None:
+    """Both publish routes expose the same single section."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    manager.post_init({})
+    assert runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION][  # noqa: SLF001
+        "current_gap"
+    ] is None
+
+    await manager.on_config_changed()
+
+    section = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION]  # noqa: SLF001
+    assert section["current_gap"] == 3.0
+    assert section["selected_fan_mode"] == "on_high"
+    assert section["sent_fan_mode"] == "on_high"
     assert section["thresholds"] == ON_OFF_THRESHOLDS

@@ -1,0 +1,477 @@
+/**
+ * The configuration card: the read, the local draft, the save and the refusals.
+ *
+ * The card is drawn on a fake `hass` that answers the two configuration
+ * commands the way the integration does. The test acts as the user: it changes
+ * a selector, then presses a button, and reads what the card shows afterwards.
+ *
+ * The server side is simulated, not mocked field by field: the handler applies
+ * the rules of `config_store.py` — a threshold outside `[THRESHOLD_MIN,
+ * THRESHOLD_MAX]` is refused with `out_of_range`, a threshold whose `fan_mode`
+ * the submitted patterns exclude is refused too, and a refused batch writes
+ * nothing — so a card that wrote anyway would fail here.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+    assertCompleteTranslations,
+    createFakeHass,
+    defineHaControlMocks,
+} from "@vtherm/dashboard-sdk/testing";
+import type { FakeHass } from "@vtherm/dashboard-sdk/testing";
+
+import { AutoFanConfigCard } from "../src/config-card.js";
+import type { ConfigPayload, FieldPayload } from "../src/config-api.js";
+import {
+    FIELD_ENABLED,
+    FIELD_EXCLUSION_PATTERNS,
+    FIELD_REST_MODE,
+    THRESHOLD_PREFIX,
+    WS_GET_CONFIG,
+    WS_SAVE_CONFIG,
+} from "../src/keys.js";
+import { translations } from "../src/translations.js";
+
+/** The element the dashboard instantiates. */
+const TAG = "auto-fan-config-card";
+
+/** The identifier of the configuration entry of the thermostat under test. */
+const THERMOSTAT_ID = "entry-1";
+
+/** The fan modes the fake climate offers, in the order the integration serves them. */
+const FAN_MODES = ["off", "on_low", "on_high"] as const;
+
+/** The bounds the threshold entity declares, as `const.py` sends them. */
+const THRESHOLD_MIN = 0;
+const THRESHOLD_MAX = 10;
+
+/** The unit the temperature is shown in. */
+const UNIT = "°C";
+
+/** The label the card draws above the threshold of a fan mode. */
+function thresholdLabel(fanMode: string): string {
+    return `Threshold “${fanMode}”`;
+}
+
+/** What the fake integration holds, and how it answers. */
+interface Server {
+    /** The values in effect, by key. */
+    readonly values: Record<string, unknown>;
+    /** The number of batches the server accepted. */
+    writes: number;
+    /** Every batch the server received, accepted or not. */
+    readonly batches: Record<string, unknown>[];
+}
+
+/** A fresh set of values in effect: every fan mode participates. */
+function freshValues(): Record<string, unknown> {
+    return {
+        [FIELD_ENABLED]: true,
+        [FIELD_REST_MODE]: "off",
+        [`${THRESHOLD_PREFIX}off`]: 0,
+        [`${THRESHOLD_PREFIX}on_low`]: 0.5,
+        [`${THRESHOLD_PREFIX}on_high`]: 1.2,
+        [FIELD_EXCLUSION_PATTERNS]: [] as string[],
+    };
+}
+
+/** The fan modes a batch of patterns keeps, as `selection.filter_participants` does. */
+function participantsOf(patterns: readonly string[]): string[] {
+    return FAN_MODES.filter(
+        (mode) => !patterns.some((pattern) => new RegExp(`^(?:${pattern})$`).test(mode)),
+    );
+}
+
+/**
+ * The editable fields, derived from the values in effect.
+ *
+ * A threshold is offered only while its value is in effect, which is exactly
+ * what `_fields_payload` does: a fan mode the patterns excluded has no
+ * threshold entity, so it has no field either.
+ */
+function fieldsOf(server: Server): FieldPayload[] {
+    const fields: FieldPayload[] = [];
+    for (const fanMode of FAN_MODES) {
+        if (!(`${THRESHOLD_PREFIX}${fanMode}` in server.values)) {
+            continue;
+        }
+        fields.push({
+            key: `${THRESHOLD_PREFIX}${fanMode}`,
+            kind: "number",
+            min: THRESHOLD_MIN,
+            max: THRESHOLD_MAX,
+            step: 0.1,
+            unit: UNIT,
+        });
+    }
+    fields.push({ key: FIELD_REST_MODE, kind: "select", options: [...FAN_MODES] });
+    fields.push({ key: FIELD_ENABLED, kind: "boolean" });
+    fields.push({ key: FIELD_EXCLUSION_PATTERNS, kind: "text_list" });
+    return fields;
+}
+
+/** The answer of the read, and of a save once the batch is applied. */
+function payloadOf(server: Server): ConfigPayload {
+    return {
+        thermostat: THERMOSTAT_ID,
+        entry_id: THERMOSTAT_ID,
+        values: { ...server.values },
+        fields: fieldsOf(server),
+    };
+}
+
+/** The refusals of a batch, as `validate_values` decides them. */
+function validate(
+    server: Server,
+    values: Record<string, unknown>,
+): Record<string, string> {
+    const patterns = values[FIELD_EXCLUSION_PATTERNS];
+    const submitted = Array.isArray(patterns)
+        ? (patterns as unknown[]).map(String)
+        : undefined;
+    const participants = submitted === undefined ? undefined : participantsOf(submitted);
+    const errors: Record<string, string> = {};
+
+    for (const [key, value] of Object.entries(values)) {
+        if (key.startsWith(THRESHOLD_PREFIX)) {
+            if (typeof value !== "number" || value < THRESHOLD_MIN || value > THRESHOLD_MAX) {
+                errors[key] = "out_of_range";
+                continue;
+            }
+            const fanMode = key.slice(THRESHOLD_PREFIX.length);
+            if (participants !== undefined && !participants.includes(fanMode)) {
+                errors[key] = "out_of_range";
+            }
+        } else if (key === FIELD_REST_MODE) {
+            if (typeof value !== "string" || !FAN_MODES.includes(value as never)) {
+                errors[key] = "out_of_range";
+            }
+        } else if (key === FIELD_ENABLED) {
+            if (typeof value !== "boolean") {
+                errors[key] = "invalid_type";
+            }
+        } else if (key === FIELD_EXCLUSION_PATTERNS) {
+            if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+                errors[key] = "invalid_type";
+            }
+        } else {
+            errors[key] = "unknown_field";
+        }
+    }
+    return errors;
+}
+
+/** Install the fake integration on the `hass`. */
+function installServer(hass: FakeHass, server: Server): void {
+    hass.setWebSocketHandler((message) => {
+        switch (message["type"]) {
+            case WS_GET_CONFIG:
+                return payloadOf(server);
+            case WS_SAVE_CONFIG: {
+                const values = (message["values"] ?? {}) as Record<string, unknown>;
+                server.batches.push(values);
+                const errors = validate(server, values);
+                if (Object.keys(errors).length > 0) {
+                    return { ...payloadOf(server), saved: false, errors };
+                }
+                Object.assign(server.values, values);
+                server.writes += 1;
+                const patterns = values[FIELD_EXCLUSION_PATTERNS];
+                if (Array.isArray(patterns)) {
+                    const kept = participantsOf((patterns as unknown[]).map(String));
+                    for (const fanMode of FAN_MODES) {
+                        if (!kept.includes(fanMode)) {
+                            delete server.values[`${THRESHOLD_PREFIX}${fanMode}`];
+                        }
+                    }
+                }
+                return { ...payloadOf(server), saved: true, errors: {} };
+            }
+            default:
+                throw new Error(`Unexpected message: ${String(message["type"])}`);
+        }
+    });
+}
+
+/** Let the pending read or save settle, then repaint. */
+async function settle(card: AutoFanConfigCard): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await card.updateComplete;
+}
+
+/** Draw the card in the page, with the properties the dashboard gives it. */
+async function renderCard(
+    hass: FakeHass,
+    thermostatId: string = THERMOSTAT_ID,
+): Promise<AutoFanConfigCard> {
+    const card = document.createElement(TAG) as AutoFanConfigCard;
+    card.hass = hass;
+    card.thermostatId = thermostatId;
+    document.body.append(card);
+    await card.updateComplete;
+    // The first read is asynchronous: wait for the fields to be drawn.
+    await settle(card);
+    return card;
+}
+
+/** A control the card draws, as the SDK mock exposes it. */
+interface Control extends HTMLElement {
+    label?: string;
+    value?: unknown;
+    disabled?: boolean;
+    change(value: unknown): void;
+}
+
+/** Every control of the card, in the order it is drawn. */
+function controlsOf(card: AutoFanConfigCard): Control[] {
+    return Array.from(card.shadowRoot?.querySelectorAll("ha-selector") ?? []) as Control[];
+}
+
+/** The control of a field, by its label. */
+function selectorOf(card: AutoFanConfigCard, label: string): Control {
+    const found = controlsOf(card).find((control) => control.label === label);
+    if (found === undefined) {
+        throw new Error(`No control labelled '${label}'`);
+    }
+    return found;
+}
+
+/** The row that holds a field: its control and, when refused, the reason. */
+function fieldOf(card: AutoFanConfigCard, label: string): HTMLElement {
+    const control = selectorOf(card, label);
+    const row = control.parentElement;
+    if (row === null) {
+        throw new Error(`The control '${label}' has no row`);
+    }
+    return row;
+}
+
+/** The button of the card whose text is the given one. */
+function buttonOf(card: AutoFanConfigCard, text: string): HTMLButtonElement {
+    const buttons = Array.from(card.shadowRoot?.querySelectorAll("button") ?? []);
+    const found = buttons.find((element) => element.textContent?.trim() === text);
+    if (found === undefined) {
+        throw new Error(`No button '${text}'`);
+    }
+    return found;
+}
+
+/** The text of the card, for the notices and the reasons. */
+function textOf(card: AutoFanConfigCard): string {
+    return card.shadowRoot?.textContent ?? "";
+}
+
+/**
+ * The styles the card applies to itself, wherever the test environment puts
+ * them: a style element in the shadow root, or an adopted stylesheet.
+ */
+function styleTextOf(element: HTMLElement): string {
+    const root = element.shadowRoot;
+    const inline = Array.from(root?.querySelectorAll("style") ?? [])
+        .map((style) => style.textContent ?? "")
+        .join("\n");
+    if (inline !== "") {
+        return inline;
+    }
+    const sheets =
+        (root as unknown as { adoptedStyleSheets?: readonly CSSStyleSheet[] })
+            .adoptedStyleSheets ?? [];
+    return sheets
+        .map((sheet) => Array.from(sheet.cssRules).map((rule) => rule.cssText).join("\n"))
+        .join("\n");
+}
+
+let server: Server;
+
+beforeEach(() => {
+    defineHaControlMocks();
+    server = { values: freshValues(), writes: 0, batches: [] };
+    if (customElements.get(TAG) === undefined) {
+        customElements.define(TAG, AutoFanConfigCard);
+    }
+});
+
+afterEach(() => {
+    document.body.replaceChildren();
+});
+
+describe("the catalogs", () => {
+    it("declares the French catalog complete and with no unknown key", async () => {
+        await assertCompleteTranslations(translations, ["fr"]);
+    });
+});
+
+describe("the read and the local draft", () => {
+    it("draws the loaded values and leaves the save action disabled", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.5);
+        expect(selectorOf(card, "Rest mode").value).toBe("off");
+        expect(selectorOf(card, "Enable the auto fan").value).toBe(true);
+        expect(selectorOf(card, "Exclusion patterns").value).toEqual([]);
+
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+        expect(buttonOf(card, "Discard").disabled).toBe(true);
+        expect(textOf(card)).not.toContain("There are unsaved changes.");
+
+        buttonOf(card, "Save").click();
+        await settle(card);
+        expect(server.batches).toEqual([]);
+        expect(server.writes).toBe(0);
+    });
+
+    it("writes nothing while the user edits, and drops the edit on navigation", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, thresholdLabel("on_high")).change(2.5);
+        await settle(card);
+
+        expect(textOf(card)).toContain("There are unsaved changes.");
+        expect(buttonOf(card, "Save").disabled).toBe(false);
+        expect(buttonOf(card, "Discard").disabled).toBe(false);
+        // Typing alone never reaches the integration.
+        expect(server.batches).toEqual([]);
+        expect(server.writes).toBe(0);
+        expect(server.values[`${THRESHOLD_PREFIX}on_high`]).toBe(1.2);
+
+        // Navigating to another thermostat reloads the card; the draft goes with it.
+        card.thermostatId = "entry-2";
+        await settle(card);
+
+        expect(selectorOf(card, thresholdLabel("on_high")).value).toBe(1.2);
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+        expect(server.batches).toEqual([]);
+        expect(server.writes).toBe(0);
+    });
+
+    it("restores the loaded values on discard, without writing anything", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, thresholdLabel("on_low")).change(3);
+        await settle(card);
+        expect(buttonOf(card, "Save").disabled).toBe(false);
+
+        buttonOf(card, "Discard").click();
+        await settle(card);
+
+        expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.5);
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+        expect(buttonOf(card, "Discard").disabled).toBe(true);
+        expect(textOf(card)).not.toContain("There are unsaved changes.");
+        expect(server.batches).toEqual([]);
+        expect(server.writes).toBe(0);
+    });
+
+    it("writes the changed fields in one batch and shows the saved values", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, thresholdLabel("on_low")).change(0.8);
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toEqual([{ [`${THRESHOLD_PREFIX}on_low`]: 0.8 }]);
+        expect(server.writes).toBe(1);
+        expect(textOf(card)).toContain("The configuration was saved.");
+        expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.8);
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+    });
+});
+
+describe("the action row", () => {
+    it("draws discard before save, at the right end of the row", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, thresholdLabel("on_low")).change(0.8);
+        await settle(card);
+
+        const row = card.shadowRoot?.querySelector(".card-actions");
+        expect(row).not.toBeNull();
+        const children = Array.from(row?.children ?? []);
+        expect(children.map((child) => child.textContent?.trim())).toEqual([
+            "There are unsaved changes.",
+            "Discard",
+            "Save",
+        ]);
+        expect(children.at(-1)?.classList.contains("save")).toBe(true);
+
+        const style = styleTextOf(card);
+        expect(style).toContain("justify-content: flex-end");
+    });
+});
+
+describe("a refusal", () => {
+    it("places the reason at the field and keeps what was typed", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // One refused field and one valid change, submitted as a single batch.
+        selectorOf(card, thresholdLabel("on_high")).change(12);
+        selectorOf(card, "Rest mode").change("on_high");
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toHaveLength(1);
+        expect(server.batches[0]).toEqual({
+            [`${THRESHOLD_PREFIX}on_high`]: 12,
+            [FIELD_REST_MODE]: "on_high",
+        });
+        // Nothing was written: the refusal covers the whole batch.
+        expect(server.writes).toBe(0);
+        expect(server.values[FIELD_REST_MODE]).toBe("off");
+
+        const reason = fieldOf(card, thresholdLabel("on_high")).querySelector(".error");
+        expect(reason?.textContent?.trim()).toBe("This value is outside the allowed range.");
+        // The reason sits on the refused field only.
+        expect(fieldOf(card, "Rest mode").querySelector(".error")).toBeNull();
+
+        // The typed values survive the refusal, the refused one included.
+        expect(selectorOf(card, thresholdLabel("on_high")).value).toBe(12);
+        expect(selectorOf(card, "Rest mode").value).toBe("on_high");
+        expect(buttonOf(card, "Save").disabled).toBe(false);
+    });
+});
+
+describe("a change of the participants", () => {
+    it("stops offering the threshold of a fan mode the patterns excluded", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        expect(controlsOf(card).map((control) => control.label)).toContain(
+            thresholdLabel("on_high"),
+        );
+
+        // `on_high` stops participating: its threshold entity, and so its field, goes.
+        selectorOf(card, "Exclusion patterns").change(["on_high"]);
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.writes).toBe(1);
+        expect(server.values[FIELD_EXCLUSION_PATTERNS]).toEqual(["on_high"]);
+        expect(`${THRESHOLD_PREFIX}on_high` in server.values).toBe(false);
+
+        expect(controlsOf(card).map((control) => control.label)).not.toContain(
+            thresholdLabel("on_high"),
+        );
+        expect(selectorOf(card, thresholdLabel("off")).value).toBe(0);
+        expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.5);
+        // A mode that does not participate is gone, not shown as a threshold of zero.
+        expect(textOf(card)).not.toContain(thresholdLabel("on_high"));
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+    });
+});

@@ -104,7 +104,7 @@ def compute_default_rest_mode(fan_modes: list[str]) -> str | None:
 
 def select_fan_mode(
     dtemp: float,
-    thresholds: dict[str, float],
+    thresholds: dict[str, float | None],
     rest_mode: str | None,
     hvac_mode: str | None,
 ) -> str | None:
@@ -112,9 +112,13 @@ def select_fan_mode(
 
     - Applies the heating/cooling coherence guard (never push the fan against
       the current need), returning the rest mode in that case.
-    - Otherwise selects, among the modes whose threshold is strictly positive,
-      the one with the greatest threshold lower than or equal to ``|dtemp|``.
+    - Otherwise selects, among the modes whose threshold is a known value and
+      strictly positive, the one with the greatest threshold lower than or
+      equal to ``|dtemp|``.
     - Falls back to the rest mode when no active threshold qualifies.
+
+    A ``None`` threshold is an unknown value, not an inactive one: it never
+    activates its fan mode.
     """
     if (
         hvac_mode == VTHERM_HVAC_MODE_OFF
@@ -128,6 +132,8 @@ def select_fan_mode(
     best_threshold = THRESHOLD_DISABLED
 
     for mode, threshold in thresholds.items():
+        if threshold is None:
+            continue
         if threshold > THRESHOLD_DISABLED and threshold <= abs_dtemp:
             if best_mode is None or threshold > best_threshold:
                 best_mode = mode

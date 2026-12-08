@@ -56,3 +56,7 @@ venv.bak/
 
 # Home Assistant test config
 .homeassistant/
+
+# Node dependencies of the dashboard plugin. The bundle built from them is
+# committed under custom_components/vtherm_auto_fan_extended/www/.
+node_modules/

@@ -82,7 +82,7 @@ class AutoFanFeatureManager:
     # Lifecycle (InterfaceFeatureManager contract)
     # ------------------------------------------------------------------
     def post_init(self, entry_infos: Any) -> None:
-        """Register the manager and try to create its entities."""
+        """Register the manager, create its entities and publish its section."""
         del entry_infos
         managers(self._hass)[self._vtherm.unique_id] = self
         _LOGGER.info(
@@ -91,6 +91,7 @@ class AutoFanFeatureManager:
             self._vtherm.unique_id,
         )
         self.ensure_entities()
+        self._publish_section()
 
     async def start_listening(self, force: bool = False) -> None:
         """Create the entities once the underlying fan_modes are known."""
@@ -122,7 +123,15 @@ class AutoFanFeatureManager:
 
     def add_custom_attributes(self, extra_state_attributes: dict[str, Any]) -> None:
         """Expose the auto fan attributes under a dedicated top-level section."""
-        extra_state_attributes[ATTR_AUTO_FAN_SECTION] = {
+        extra_state_attributes[ATTR_AUTO_FAN_SECTION] = self._section()
+
+    def _section(self) -> dict[str, Any]:
+        """Build the ``auto_fan`` section read model.
+
+        Every documented key is declared even before the first evaluation so a
+        consumer can tell an unknown value from a missing key.
+        """
+        return {
             "enabled": self._enabled(),
             "current_gap": self._last_dtemp,
             "selected_fan_mode": self._selected_fan_mode,
@@ -130,6 +139,22 @@ class AutoFanFeatureManager:
             "rest_mode": self._rest_mode(),
             "thresholds": self._current_thresholds(),
         }
+
+    def _publish_section(self) -> None:
+        """Publish the section into the thermostat attributes.
+
+        ``post_init`` runs while the thermostat is still being built: the
+        manager is not registered in the thermostat manager list yet, so
+        ``update_custom_attributes()`` would not reach it. It would also raise
+        because some attributes it reads are only assigned after the external
+        managers are loaded. Writing the section directly keeps the single
+        top-level key reachable as soon as the manager exists.
+        """
+        attributes = getattr(self._vtherm, "_attr_extra_state_attributes", None)
+        if not isinstance(attributes, dict):
+            _LOGGER.debug("%s - No attribute dict to publish the section into", self)
+            return
+        attributes[ATTR_AUTO_FAN_SECTION] = self._section()
 
     # ------------------------------------------------------------------
     # Properties
@@ -246,15 +271,21 @@ class AutoFanFeatureManager:
         """Return the live entity bucket for this VTherm."""
         return entity_bucket(self._hass, self._vtherm.unique_id)
 
-    def _current_thresholds(self) -> dict[str, float]:
-        """Return the thresholds of the fan modes currently available."""
+    def _current_thresholds(self) -> dict[str, float | None]:
+        """Return one threshold entry per available fan mode.
+
+        A fan mode whose number entity is missing, or has no value yet, is
+        reported with an explicit ``None`` rather than being left out: a
+        consumer must be able to tell an unknown threshold from an inactive one
+        (the inactive threshold being the number ``0``).
+        """
         numbers = self._bucket()["numbers"]
         fan_modes = self._vtherm.underlying_fan_modes or []
-        thresholds: dict[str, float] = {}
+        thresholds: dict[str, float | None] = {}
         for fan_mode in fan_modes:
             entity = numbers.get(fan_mode)
-            if entity is not None and entity.native_value is not None:
-                thresholds[fan_mode] = float(entity.native_value)
+            value = entity.native_value if entity is not None else None
+            thresholds[fan_mode] = float(value) if value is not None else None
         return thresholds
 
     def _rest_mode(self) -> str | None:

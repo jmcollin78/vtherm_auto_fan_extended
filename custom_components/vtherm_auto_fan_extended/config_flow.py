@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import voluptuous as vol
@@ -11,6 +10,7 @@ from homeassistant.config_entries import ConfigFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
+from .config_store import validate_patterns
 from .const import (
     CONF_EXCLUSION_PATTERNS,
     CONF_TARGET_VTHERM,
@@ -58,16 +58,6 @@ def _reconfigure_schema(current: list[str]) -> vol.Schema:
     )
 
 
-def _invalid_patterns(patterns: list[str]) -> bool:
-    """Return True when at least one pattern is not a compilable regex."""
-    for pattern in patterns:
-        try:
-            re.compile(pattern)
-        except re.error:
-            return True
-    return False
-
-
 class AutoFanConfigFlow(ConfigFlow, domain=DOMAIN):
     """Manage Auto Fan plugin config entries."""
 
@@ -83,11 +73,11 @@ class AutoFanConfigFlow(ConfigFlow, domain=DOMAIN):
             patterns = user_input.get(
                 CONF_EXCLUSION_PATTERNS, list(DEFAULT_EXCLUSION_PATTERNS)
             )
-            if _invalid_patterns(patterns):
+            if errors := validate_patterns(patterns):
                 return self.async_show_form(
                     step_id="user",
                     data_schema=_user_schema(),
-                    errors={CONF_EXCLUSION_PATTERNS: "invalid_regex"},
+                    errors=errors,
                 )
 
             entity_id = user_input[CONF_TARGET_VTHERM]
@@ -125,11 +115,11 @@ class AutoFanConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             patterns = user_input.get(CONF_EXCLUSION_PATTERNS, list(current))
-            if _invalid_patterns(patterns):
+            if errors := validate_patterns(patterns):
                 return self.async_show_form(
                     step_id="reconfigure",
                     data_schema=_reconfigure_schema(patterns),
-                    errors={CONF_EXCLUSION_PATTERNS: "invalid_regex"},
+                    errors=errors,
                 )
             return self.async_update_reload_and_abort(
                 entry,
