@@ -91,7 +91,19 @@ value the widget displays anyway.
 *Requirement this creates*: `manager.add_custom_attributes()` must be reachable
 from the moment the manager exists — not only after a first evaluation — or a
 freshly added thermostat is invisible until its first cycle. Implemented by
-calling `_vtherm.update_custom_attributes()` at the end of `post_init()`.
+`manager._publish_section()` at the end of `post_init()`, which writes the
+section straight into `_vtherm._attr_extra_state_attributes`.
+
+*Why not `update_custom_attributes()`*: the original wording of this decision
+called `_vtherm.update_custom_attributes()` instead. That does not work at that
+point in the lifecycle, for two independent reasons. The manager is not in the
+thermostat's manager list yet, so the call would not reach it at all; and the
+attributes it reads include `_cycle_min` and `_max_on_percent`, which the
+external managers only assign later, so the call would raise
+`AttributeError` on a thermostat that is still being built. Writing in place
+keeps the single top-level key reachable from the moment the manager exists,
+which is what this section requires, without depending on the rest of the
+lifecycle having finished.
 
 *Predicate purity*: synchronous, no WebSocket, tolerant of a missing
 `hass.entities` / missing device. Never match by display name or `entity_id`
