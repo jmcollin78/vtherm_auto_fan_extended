@@ -87,6 +87,19 @@
   instance, which was not done here because deploying to a live installation is the owner's
   decision.
 
+  **The one anomaly observed there is explained, and is not a defect.** The empty
+  `thresholds` map and the seven `unavailable` numbers were followed up on the same instance:
+  `climate.thermostat_chambre` had `state: off` and `fan_modes: []`, because the VTherm
+  publishes no fan mode while the climate itself is off (its own
+  `specific_states.hvac_off_reason` reads `hvac_off_auto_start_stop`). `_current_thresholds()`
+  iterates `underlying_fan_modes`, so an empty list necessarily yields `{}`, and
+  `ensure_entities()` returns before `_reconcile_threshold_numbers` for the same reason. Both
+  are the specified behaviour, not a regression. The numbers read `restored: true` because the
+  `0.1.2` build created them and then stopped recreating them; their `unique_id` scheme
+  (`{vtherm_unique_id}_{ENTITY_THRESHOLD_PREFIX}_{slugify(fan_mode)}`) is byte-identical to the
+  one on this branch, so `0.2.0` adopts those very registry entries and reconciles them as soon
+  as the thermostat publishes its fan modes again. Nothing needs cleaning by hand.
+
 ## Workflow follow-up
 
 - Archive the change once the review requirements are satisfied, then verify the archived result.
