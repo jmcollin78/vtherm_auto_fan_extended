@@ -49,6 +49,12 @@ of the last tag (`0.1.2`), so this section describes what `0.2.0` adds.
 - **`vtherm_api` floor raised to `>=0.13.1`** in `requirements_dev.txt`, the
   first release line whose UI plugin registry is byte-identical to the current
   one.
+- **Six translation keys that nothing read are gone from the bundle**, shrinking
+  it from 58.56 kB to 57.63 kB. They described a widget title, a card icon, two
+  field help texts, a reload action and an unavailable state that the cards never
+  rendered: the widget contribution has no `title` field at all, the card declares
+  its icon literally, the served payload carries no help text and the load failure
+  shows its own message.
 - `manifest.json` declares `http` and `vtherm_dashboard` in `after_dependencies`
   — load-order hints, not hard dependencies. Without a dashboard the integration
   behaves exactly as before.

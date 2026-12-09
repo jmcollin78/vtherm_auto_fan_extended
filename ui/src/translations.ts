@@ -12,9 +12,7 @@ import { defineTranslations } from "@vtherm/dashboard-sdk";
 import type { CompleteCatalog } from "@vtherm/dashboard-sdk";
 
 export const en = {
-    "contribution.widget.title": "Auto fan",
     "contribution.card.title": "Auto fan",
-    "contribution.card.icon": "Auto fan",
 
     "widget.title": "Auto fan",
     "widget.disabled": "The auto fan is switched off.",
@@ -33,20 +31,14 @@ export const en = {
     "config.field.enabled": "Enable the auto fan",
     "config.field.rest_mode": "Rest mode",
     "config.field.exclusion_patterns": "Exclusion patterns",
-    "config.field.exclusion_patterns.help":
-        "One regular expression per line. A fan mode whose name matches one of them is not activated.",
-    "config.field.threshold.help":
-        "The gap above which this fan mode is selected. Zero means the mode never participates.",
     "config.action.save": "Save",
     "config.action.saving": "Saving…",
     "config.action.discard": "Discard",
-    "config.action.reload": "Reload",
     "config.action.retry": "Retry",
     "config.notice.saved": "The configuration was saved.",
     "config.notice.unsaved": "There are unsaved changes.",
     "config.empty": "This thermostat has no auto fan.",
     "config.loading": "Loading…",
-    "config.unavailable": "The configuration could not be read.",
 
     "error.invalid_regex": "This is not a valid regular expression.",
     "error.unknown_field": "This field is not known to the integration.",
@@ -57,9 +49,7 @@ export const en = {
 };
 
 export const fr = {
-    "contribution.widget.title": "Ventilateur auto",
     "contribution.card.title": "Ventilateur auto",
-    "contribution.card.icon": "Ventilateur auto",
 
     "widget.title": "Ventilateur auto",
     "widget.disabled": "Le ventilateur auto est désactivé.",
@@ -78,20 +68,14 @@ export const fr = {
     "config.field.enabled": "Activer le ventilateur auto",
     "config.field.rest_mode": "Mode de repos",
     "config.field.exclusion_patterns": "Motifs d'exclusion",
-    "config.field.exclusion_patterns.help":
-        "Une expression régulière par ligne. Un mode dont le nom correspond à l'un de ces motifs n'est pas activé.",
-    "config.field.threshold.help":
-        "L'écart au-delà duquel ce mode est retenu. Zéro signifie que le mode ne participe jamais.",
     "config.action.save": "Enregistrer",
     "config.action.saving": "Enregistrement…",
     "config.action.discard": "Annuler",
-    "config.action.reload": "Recharger",
     "config.action.retry": "Réessayer",
     "config.notice.saved": "La configuration a été enregistrée.",
     "config.notice.unsaved": "Des modifications ne sont pas enregistrées.",
     "config.empty": "Ce thermostat n'a pas de ventilateur auto.",
     "config.loading": "Chargement…",
-    "config.unavailable": "La configuration n'a pas pu être lue.",
 
     "error.invalid_regex": "Ce n'est pas une expression régulière valide.",
     "error.unknown_field": "Ce champ n'est pas connu de l'intégration.",
