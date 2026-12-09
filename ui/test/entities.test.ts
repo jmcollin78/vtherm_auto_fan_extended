@@ -277,6 +277,84 @@ describe("sectionOf", () => {
 
         expect(sectionOf(hass, "entry-1")).toBeUndefined();
     });
+
+    it("reads the two settings and the withheld change", () => {
+        const hass = hassWith({
+            ...registriesOf(CLIMATE),
+            states: {
+                [CLIMATE.entity_id]: {
+                    state: "heat",
+                    attributes: {
+                        [ATTR_AUTO_FAN_SECTION]: {
+                            enabled: true,
+                            effective_hysteresis: 0.2,
+                            effective_min_delay: 5,
+                            withheld_fan_mode: "high",
+                            withheld_remaining_seconds: 137,
+                        },
+                    },
+                },
+            },
+        });
+
+        const section = sectionOf(hass, "entry-1");
+
+        expect(section?.effectiveHysteresis).toBe(0.2);
+        expect(section?.effectiveMinDelay).toBe(5);
+        expect(section?.withheldFanMode).toBe("high");
+        expect(section?.withheldRemainingSeconds).toBe(137);
+    });
+
+    it("leaves the two settings and the withheld change undefined when not published", () => {
+        const hass = hassWith({
+            ...registriesOf(CLIMATE),
+            states: {
+                [CLIMATE.entity_id]: {
+                    state: "heat",
+                    attributes: {
+                        [ATTR_AUTO_FAN_SECTION]: {
+                            enabled: true,
+                            effective_hysteresis: null,
+                            effective_min_delay: null,
+                            withheld_fan_mode: null,
+                            withheld_remaining_seconds: null,
+                        },
+                    },
+                },
+            },
+        });
+
+        const section = sectionOf(hass, "entry-1");
+
+        expect(section?.effectiveHysteresis).toBeUndefined();
+        expect(section?.effectiveMinDelay).toBeUndefined();
+        expect(section?.withheldFanMode).toBeUndefined();
+        expect(section?.withheldRemainingSeconds).toBeUndefined();
+    });
+
+    it("keeps a zero hysteresis and a zero remaining wait, which are values", () => {
+        const hass = hassWith({
+            ...registriesOf(CLIMATE),
+            states: {
+                [CLIMATE.entity_id]: {
+                    state: "heat",
+                    attributes: {
+                        [ATTR_AUTO_FAN_SECTION]: {
+                            effective_hysteresis: 0,
+                            effective_min_delay: 0,
+                            withheld_remaining_seconds: 0,
+                        },
+                    },
+                },
+            },
+        });
+
+        const section = sectionOf(hass, "entry-1");
+
+        expect(section?.effectiveHysteresis).toBe(0);
+        expect(section?.effectiveMinDelay).toBe(0);
+        expect(section?.withheldRemainingSeconds).toBe(0);
+    });
 });
 
 describe("thresholdsOf", () => {

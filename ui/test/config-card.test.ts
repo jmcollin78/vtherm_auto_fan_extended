@@ -26,6 +26,8 @@ import type { ConfigPayload, FieldPayload } from "../src/config-api.js";
 import {
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_HYSTERESIS,
+    FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     THRESHOLD_PREFIX,
     WS_GET_CONFIG,
@@ -48,6 +50,17 @@ const THRESHOLD_MAX = 10;
 
 /** The unit the temperature is shown in. */
 const UNIT = "°C";
+
+/**
+ * The bounds of the two settings, served in Fahrenheit on purpose.
+ *
+ * They differ from every threshold bound above on both the maximum and the
+ * unit, so a card that restated a bound of its own — or assumed the
+ * threshold's unit — would draw something else. The card has no literal
+ * bound of any kind: what it draws here is what the payload carried.
+ */
+const HYSTERESIS_BOUNDS = { min: 0, max: 3.6, step: 0.1, unit: "°F" } as const;
+const MIN_DELAY_BOUNDS = { min: 0, max: 60, step: 1 } as const;
 
 /** The label the card draws above the threshold of a fan mode. */
 function thresholdLabel(fanMode: string): string {
@@ -73,6 +86,8 @@ function freshValues(): Record<string, unknown> {
         [`${THRESHOLD_PREFIX}on_low`]: 0.5,
         [`${THRESHOLD_PREFIX}on_high`]: 1.2,
         [FIELD_EXCLUSION_PATTERNS]: [] as string[],
+        [FIELD_HYSTERESIS]: 0.4,
+        [FIELD_MIN_DELAY]: 5,
     };
 }
 
@@ -108,6 +123,8 @@ function fieldsOf(server: Server): FieldPayload[] {
     fields.push({ key: FIELD_REST_MODE, kind: "select", options: [...FAN_MODES] });
     fields.push({ key: FIELD_ENABLED, kind: "boolean" });
     fields.push({ key: FIELD_EXCLUSION_PATTERNS, kind: "text_list" });
+    fields.push({ key: FIELD_HYSTERESIS, kind: "number", ...HYSTERESIS_BOUNDS });
+    fields.push({ key: FIELD_MIN_DELAY, kind: "number", ...MIN_DELAY_BOUNDS });
     return fields;
 }
 
@@ -159,6 +176,24 @@ function validate(
         } else if (key === FIELD_EXCLUSION_PATTERNS) {
             if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
                 errors[key] = "invalid_type";
+            }
+        } else if (key === FIELD_HYSTERESIS) {
+            // `_check_hysteresis` refuses the type before the bounds, and so does this.
+            if (typeof value !== "number" || !Number.isFinite(value)) {
+                errors[key] = "invalid_type";
+                continue;
+            }
+            if (value < HYSTERESIS_BOUNDS.min || value > HYSTERESIS_BOUNDS.max) {
+                errors[key] = "out_of_range";
+            }
+        } else if (key === FIELD_MIN_DELAY) {
+            // `_check_min_delay` accepts an integer or a float.
+            if (typeof value !== "number" || !Number.isFinite(value)) {
+                errors[key] = "invalid_type";
+                continue;
+            }
+            if (value < MIN_DELAY_BOUNDS.min || value > MIN_DELAY_BOUNDS.max) {
+                errors[key] = "out_of_range";
             }
         } else {
             errors[key] = "unknown_field";
@@ -230,6 +265,7 @@ interface Control extends HTMLElement {
     label?: string;
     value?: unknown;
     disabled?: boolean;
+    selector?: unknown;
     change(value: unknown): void;
 }
 
@@ -487,6 +523,36 @@ describe("the sections of the card", () => {
 
         const drawn = controlsOf(card).map((control) => control.label);
         expect(drawn.indexOf("Enable the auto fan")).toBeLessThan(drawn.indexOf("Rest mode"));
+    });
+
+    it("draws the two settings with the bounds the payload carried, never a bound of its own", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        const hysteresis = selectorOf(card, "Hysteresis");
+        const minDelay = selectorOf(card, "Minimum delay between changes (minutes)");
+
+        // The Fahrenheit maximum and unit travel from the payload to the control:
+        // nothing in `ui/src` names `3.6`, `0.1` or `°F`.
+        expect(hysteresis.selector).toEqual({
+            number: { min: 0, max: 3.6, step: 0.1, mode: "box", unit_of_measurement: "°F" },
+        });
+        // A setting with no unit gets none: the selector omits the key rather
+        // than carrying `unit_of_measurement: undefined`.
+        expect(minDelay.selector).toEqual({ number: { min: 0, max: 60, step: 1, mode: "box" } });
+
+        // Both are general settings, not per-fan-mode thresholds.
+        expect(headingOfField(card, "Hysteresis")).toBe("Settings");
+        expect(headingOfField(card, "Minimum delay between changes (minutes)")).toBe("Settings");
+
+        expect(hysteresis.value).toBe(0.4);
+        expect(minDelay.value).toBe(5);
+
+        // A served bound of zero is a bound, not an absent one.
+        expect(selectorOf(card, thresholdLabel("off")).selector).toEqual({
+            number: { min: THRESHOLD_MIN, max: THRESHOLD_MAX, step: 0.1, mode: "box", unit_of_measurement: UNIT },
+        });
     });
 });
 

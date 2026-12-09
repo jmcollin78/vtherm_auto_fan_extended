@@ -19,12 +19,21 @@ from custom_components.vtherm_auto_fan_extended.const import (
     DOMAIN,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_HYSTERESIS,
+    FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     FIELD_THRESHOLD_PREFIX,
+    HYSTERESIS_MAX_CELSIUS,
+    HYSTERESIS_MAX_FAHRENHEIT,
+    HYSTERESIS_MIN,
+    HYSTERESIS_STEP,
     KIND_BOOLEAN,
     KIND_NUMBER,
     KIND_SELECT,
     KIND_TEXT_LIST,
+    MIN_DELAY_MAX,
+    MIN_DELAY_MIN,
+    MIN_DELAY_STEP,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     DATA_WEBSOCKET_REGISTERED,
@@ -42,6 +51,7 @@ from custom_components.vtherm_auto_fan_extended.websocket_api import (
 )
 
 from homeassistant.components import websocket_api
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 UID = "vt-uid-ws"
 PATTERNS = ["low", "high.*"]
@@ -120,7 +130,15 @@ def _add_entry(hass, *, target: str = UID, patterns: list[str] = PATTERNS) -> Mo
     return entry
 
 
-def _populate(hass, *, thresholds: dict[str, float | None], rest_mode, enabled) -> None:
+def _populate(
+    hass,
+    *,
+    thresholds: dict[str, float | None],
+    rest_mode,
+    enabled,
+    hysteresis=None,
+    min_delay=None,
+) -> None:
     """Populate the entity bucket the way the platforms would."""
     bucket = entity_bucket(hass, UID)
     bucket["numbers"].update(
@@ -128,6 +146,8 @@ def _populate(hass, *, thresholds: dict[str, float | None], rest_mode, enabled) 
     )
     bucket["select"] = FakeSelect(rest_mode) if rest_mode is not None else None
     bucket["switch"] = FakeSwitch(enabled) if enabled is not None else None
+    bucket["hysteresis"] = FakeNumber(hysteresis) if hysteresis is not None else None
+    bucket["min_delay"] = FakeNumber(min_delay) if min_delay is not None else None
 
 
 def _register(hass) -> None:
@@ -160,11 +180,18 @@ async def test_get_returns_the_thermostat_and_its_entry(hass, hass_ws_client):
     assert result["entry_id"] == entry.entry_id
 
 
-async def test_values_are_the_four_editable_settings(hass, hass_ws_client):
+async def test_values_are_the_six_editable_settings(hass, hass_ws_client):
     """Every editable setting is reported, keyed by its field key."""
     hass.data.setdefault(DOMAIN, {})
     _add_entry(hass)
-    _populate(hass, thresholds={"low": 1.5, "high": 3.0}, rest_mode="low", enabled=True)
+    _populate(
+        hass,
+        thresholds={"low": 1.5, "high": 3.0},
+        rest_mode="low",
+        enabled=True,
+        hysteresis=0.4,
+        min_delay=5,
+    )
     client = await hass_ws_client(hass)
     _register(hass)
 
@@ -175,6 +202,8 @@ async def test_values_are_the_four_editable_settings(hass, hass_ws_client):
     assert values[f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
     assert values[f"{FIELD_THRESHOLD_PREFIX}high"] == 3.0
     assert values[FIELD_EXCLUSION_PATTERNS] == PATTERNS
+    assert values[FIELD_HYSTERESIS] == 0.4
+    assert values[FIELD_MIN_DELAY] == 5
 
 
 async def test_threshold_entity_absent_from_the_answer_when_missing(hass, hass_ws_client):
@@ -278,6 +307,8 @@ async def test_unknown_thermostat_answers_no_entry_and_no_values(hass, hass_ws_c
         FIELD_ENABLED: True,
         FIELD_REST_MODE: None,
         FIELD_EXCLUSION_PATTERNS: result["values"][FIELD_EXCLUSION_PATTERNS],
+        FIELD_HYSTERESIS: result["values"][FIELD_HYSTERESIS],
+        FIELD_MIN_DELAY: result["values"][FIELD_MIN_DELAY],
     }
 
 
@@ -427,3 +458,76 @@ async def test_unregistering_removes_both_commands_once(hass):
     assert WS_GET_CONFIG not in handlers
     assert WS_SAVE_CONFIG not in handlers
     assert hass.data[DOMAIN][DATA_WEBSOCKET_REGISTERED] is False
+
+
+async def test_hysteresis_field_carries_the_celsius_bounds(hass, hass_ws_client):
+    """The hysteresis bounds follow the runtime unit, like the thresholds do."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    fields = {field["key"]: field for field in (await _get(client))["fields"]}
+    field = fields[FIELD_HYSTERESIS]
+
+    assert field["kind"] == KIND_NUMBER
+    assert field["min"] == HYSTERESIS_MIN
+    assert field["max"] == HYSTERESIS_MAX_CELSIUS
+    assert field["step"] == HYSTERESIS_STEP
+    assert field["unit"] == "°C"
+
+
+async def test_hysteresis_field_carries_the_fahrenheit_bounds(hass, hass_ws_client):
+    """A Fahrenheit installation is served the Fahrenheit maximum."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    fields = {field["key"]: field for field in (await _get(client))["fields"]}
+    field = fields[FIELD_HYSTERESIS]
+
+    assert field["max"] == HYSTERESIS_MAX_FAHRENHEIT
+    assert field["unit"] == "°F"
+
+
+async def test_min_delay_field_is_unitless_and_in_minutes(hass, hass_ws_client):
+    """A duration carries no temperature unit and its own range."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    fields = {field["key"]: field for field in (await _get(client))["fields"]}
+    field = fields[FIELD_MIN_DELAY]
+
+    assert field["kind"] == KIND_NUMBER
+    assert field["min"] == MIN_DELAY_MIN
+    assert field["max"] == MIN_DELAY_MAX
+    assert field["step"] == MIN_DELAY_STEP
+    assert field["unit"] is None
+
+
+async def test_the_settings_save_through_the_same_batch(hass, hass_ws_client):
+    """The two new settings are written by the one save command."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(
+        hass,
+        thresholds={"low": 1.5},
+        rest_mode="low",
+        enabled=True,
+        hysteresis=0.2,
+        min_delay=1,
+    )
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(client, {FIELD_HYSTERESIS: 0.6, FIELD_MIN_DELAY: 9})
+
+    assert result["values"][FIELD_HYSTERESIS] == 0.6
+    assert result["values"][FIELD_MIN_DELAY] == 9

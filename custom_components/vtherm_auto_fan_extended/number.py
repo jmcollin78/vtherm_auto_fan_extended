@@ -21,7 +21,19 @@ from vtherm_api.log_collector import get_vtherm_logger
 
 from .const import (
     CONF_TARGET_VTHERM,
+    DEFAULT_HYSTERESIS_CELSIUS,
+    DEFAULT_HYSTERESIS_FAHRENHEIT,
+    DEFAULT_MIN_DELAY_MINUTES,
+    ENTITY_HYSTERESIS,
+    ENTITY_MIN_DELAY,
     ENTITY_THRESHOLD_PREFIX,
+    HYSTERESIS_MAX_CELSIUS,
+    HYSTERESIS_MAX_FAHRENHEIT,
+    HYSTERESIS_MIN,
+    HYSTERESIS_STEP,
+    MIN_DELAY_MAX,
+    MIN_DELAY_MIN,
+    MIN_DELAY_STEP,
     PLATFORM_NUMBER,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
@@ -102,5 +114,100 @@ class ThresholdNumber(RestoreNumber):
     async def async_set_native_value(self, value: float) -> None:
         """Update the threshold and re-evaluate the auto fan."""
         self._attr_native_value = value
+        self.async_write_ha_state()
+        await self._manager.on_config_changed()
+
+
+class AutoFanHysteresisNumber(RestoreNumber):
+    """Release-only hysteresis band applied to the auto fan selection."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_has_entity_name = True
+    _attr_mode = NumberMode.BOX
+    _attr_should_poll = False
+    _attr_native_min_value = HYSTERESIS_MIN
+    _attr_native_step = HYSTERESIS_STEP
+
+    def __init__(self, manager: AutoFanFeatureManager, unit: str) -> None:
+        """Initialize the hysteresis number for the runtime temperature unit."""
+        self._manager = manager
+        self._is_fahrenheit = manager.is_fahrenheit
+        default = (
+            DEFAULT_HYSTERESIS_FAHRENHEIT
+            if self._is_fahrenheit
+            else DEFAULT_HYSTERESIS_CELSIUS
+        )
+        self._attr_native_max_value = (
+            HYSTERESIS_MAX_FAHRENHEIT if self._is_fahrenheit else HYSTERESIS_MAX_CELSIUS
+        )
+        self._attr_native_unit_of_measurement = unit
+        self._attr_native_value = default
+        self._attr_name = "Auto fan hysteresis"
+        self._attr_unique_id = f"{manager.vtherm_unique_id}_{ENTITY_HYSTERESIS}"
+        self.device_entry = manager.device_entry
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the previous value and register with the manager."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_number_data()
+        if last is not None and last.native_value is not None:
+            self._attr_native_value = last.native_value
+        entity_bucket(self.hass, self._manager.vtherm_unique_id)["hysteresis"] = self
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unregister from the manager."""
+        bucket = entity_bucket(self.hass, self._manager.vtherm_unique_id)
+        if bucket.get("hysteresis") is self:
+            bucket["hysteresis"] = None
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Update the hysteresis and re-evaluate the auto fan."""
+        self._attr_native_value = value
+        self.async_write_ha_state()
+        await self._manager.on_config_changed()
+
+
+class AutoFanMinDelayNumber(RestoreNumber):
+    """Minimum delay between two auto fan fan_mode changes."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_has_entity_name = True
+    _attr_mode = NumberMode.BOX
+    _attr_should_poll = False
+    _attr_native_min_value = MIN_DELAY_MIN
+    _attr_native_max_value = MIN_DELAY_MAX
+    _attr_native_step = MIN_DELAY_STEP
+    _attr_native_unit_of_measurement = "min"
+
+    def __init__(
+        self,
+        manager: AutoFanFeatureManager,
+        default_value: int = DEFAULT_MIN_DELAY_MINUTES,
+    ) -> None:
+        """Initialize the minimum-delay number."""
+        self._manager = manager
+        self._default_value = default_value
+        self._attr_native_value = default_value
+        self._attr_name = "Auto fan minimum delay"
+        self._attr_unique_id = f"{manager.vtherm_unique_id}_{ENTITY_MIN_DELAY}"
+        self.device_entry = manager.device_entry
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the previous value and register with the manager."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_number_data()
+        if last is not None and last.native_value is not None:
+            self._attr_native_value = int(last.native_value)
+        entity_bucket(self.hass, self._manager.vtherm_unique_id)["min_delay"] = self
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unregister from the manager."""
+        bucket = entity_bucket(self.hass, self._manager.vtherm_unique_id)
+        if bucket.get("min_delay") is self:
+            bucket["min_delay"] = None
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Update the minimum delay and re-evaluate the auto fan."""
+        self._attr_native_value = int(value)
         self.async_write_ha_state()
         await self._manager.on_config_changed()

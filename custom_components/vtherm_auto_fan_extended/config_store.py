@@ -18,11 +18,16 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.const import UnitOfTemperature
+
 from .const import (
     CONF_EXCLUSION_PATTERNS,
     CONF_TARGET_VTHERM,
     DEFAULT_AUTO_FAN_ENABLED,
     DEFAULT_EXCLUSION_PATTERNS,
+    DEFAULT_HYSTERESIS_CELSIUS,
+    DEFAULT_HYSTERESIS_FAHRENHEIT,
+    DEFAULT_MIN_DELAY_MINUTES,
     DOMAIN,
     ERR_INVALID_REGEX,
     ERR_INVALID_TYPE,
@@ -30,8 +35,15 @@ from .const import (
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_HYSTERESIS,
+    FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     FIELD_THRESHOLD_PREFIX,
+    HYSTERESIS_MAX_CELSIUS,
+    HYSTERESIS_MAX_FAHRENHEIT,
+    HYSTERESIS_MIN,
+    MIN_DELAY_MAX,
+    MIN_DELAY_MIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -75,13 +87,15 @@ class EffectiveConfig:
 
     ``values`` is keyed by the field keys the card edits, so a field and its
     value always travel together. ``fan_modes`` holds the rest-mode choices,
-    which the card must not invent either.
+    which the card must not invent either. ``is_fahrenheit`` names the runtime
+    temperature unit, which the hysteresis bounds follow.
     """
 
     thermostat: str
     entry_id: str | None
     values: dict[str, Any]
     fan_modes: tuple[str, ...]
+    is_fahrenheit: bool = False
 
 
 def _config_entries(hass: Any) -> list[Any]:
@@ -149,6 +163,43 @@ def _enabled_value(bucket: dict[str, Any]) -> bool:
     return bool(switch.is_on)
 
 
+def _is_fahrenheit(hass: Any) -> bool:
+    """Return True when the runtime temperature unit is Fahrenheit.
+
+    The hysteresis is the only setting whose default and bounds depend on the
+    unit, and the entity picks them from the same source, so the answered value
+    and the bound the card shows can never disagree.
+    """
+    units = getattr(getattr(hass, "config", None), "units", None)
+    return getattr(units, "temperature_unit", None) == UnitOfTemperature.FAHRENHEIT
+
+
+def _default_hysteresis(hass: Any) -> float:
+    """Return the hysteresis creation default for the runtime unit."""
+    if _is_fahrenheit(hass):
+        return float(DEFAULT_HYSTERESIS_FAHRENHEIT)
+    return float(DEFAULT_HYSTERESIS_CELSIUS)
+
+
+def _hysteresis_value(hass: Any, bucket: dict[str, Any]) -> float:
+    """Return the hysteresis in effect, or its creation default.
+
+    A missing entity means the number has not been created yet; the manager
+    applies the same default in that case, so the answer is what the runtime
+    actually uses rather than an invented value.
+    """
+    entity = bucket.get("hysteresis")
+    value = getattr(entity, "native_value", None)
+    return float(value) if value is not None else _default_hysteresis(hass)
+
+
+def _min_delay_value(bucket: dict[str, Any]) -> int:
+    """Return the minimum delay in effect, or its creation default."""
+    entity = bucket.get("min_delay")
+    value = getattr(entity, "native_value", None)
+    return int(value) if value is not None else int(DEFAULT_MIN_DELAY_MINUTES)
+
+
 def _rest_mode_value(bucket: dict[str, Any], fan_modes: list[str]) -> str | None:
     """Return the rest mode in effect.
 
@@ -170,6 +221,8 @@ def resolve_effective(hass: Any, vtherm_uid: str) -> EffectiveConfig:
     values: dict[str, Any] = {
         FIELD_ENABLED: _enabled_value(bucket),
         FIELD_REST_MODE: _rest_mode_value(bucket, fan_modes),
+        FIELD_HYSTERESIS: _hysteresis_value(hass, bucket),
+        FIELD_MIN_DELAY: _min_delay_value(bucket),
     }
     for fan_mode, entity in bucket["numbers"].items():
         value = entity.native_value
@@ -183,6 +236,7 @@ def resolve_effective(hass: Any, vtherm_uid: str) -> EffectiveConfig:
         entry_id=entry.entry_id if entry is not None else None,
         values=values,
         fan_modes=tuple(fan_modes),
+        is_fahrenheit=_is_fahrenheit(hass),
     )
 
 
@@ -214,6 +268,40 @@ def _check_threshold(value: Any) -> str | None:
     return None
 
 
+def _check_hysteresis(value: Any, is_fahrenheit: bool) -> str | None:
+    """Return the error code for one hysteresis value, or ``None`` when valid.
+
+    The bounds are the ones the hysteresis entity declares for the runtime unit,
+    so a value accepted here is a value the entity accepts. Only the maximum
+    depends on the unit: the band is a temperature, and the same tenth of a
+    degree is offered in both units.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ERR_INVALID_TYPE
+    if value != value or value in (float("inf"), float("-inf")):
+        return ERR_OUT_OF_RANGE
+    maximum = HYSTERESIS_MAX_FAHRENHEIT if is_fahrenheit else HYSTERESIS_MAX_CELSIUS
+    if not HYSTERESIS_MIN <= float(value) <= maximum:
+        return ERR_OUT_OF_RANGE
+    return None
+
+
+def _check_min_delay(value: Any) -> str | None:
+    """Return the error code for one minimum-delay value, or ``None``.
+
+    A ``bool`` is refused explicitly for the same reason a threshold refuses
+    one: it is an ``int`` in Python, and ``True`` must not become a one minute
+    delay by accident.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ERR_INVALID_TYPE
+    if value != value or value in (float("inf"), float("-inf")):
+        return ERR_OUT_OF_RANGE
+    if not MIN_DELAY_MIN <= float(value) <= MIN_DELAY_MAX:
+        return ERR_OUT_OF_RANGE
+    return None
+
+
 def validate_values(
     changes: dict[str, Any], effective: EffectiveConfig
 ) -> dict[str, str]:
@@ -238,6 +326,10 @@ def validate_values(
         fan_mode = _threshold_fan_mode(key)
         if fan_mode is not None:
             error = _check_threshold(value)
+        elif key == FIELD_HYSTERESIS:
+            error = _check_hysteresis(value, effective.is_fahrenheit)
+        elif key == FIELD_MIN_DELAY:
+            error = _check_min_delay(value)
         elif key == FIELD_ENABLED:
             error = None if isinstance(value, bool) else ERR_INVALID_TYPE
         elif key == FIELD_REST_MODE:
@@ -344,6 +436,10 @@ async def apply_values(
             _publish(bucket["select"], "_attr_current_option", value)
         elif key == FIELD_ENABLED:
             _publish(bucket["switch"], "_attr_is_on", value)
+        elif key == FIELD_HYSTERESIS:
+            _publish(bucket.get("hysteresis"), "_attr_native_value", float(value))
+        elif key == FIELD_MIN_DELAY:
+            _publish(bucket.get("min_delay"), "_attr_native_value", int(value))
 
     if patterns_changed:
         hass.config_entries.async_update_entry(

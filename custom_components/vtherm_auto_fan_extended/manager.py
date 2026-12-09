@@ -12,6 +12,7 @@ underlying climate.
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import Any, TYPE_CHECKING
 
 from homeassistant.const import UnitOfTemperature
@@ -24,6 +25,9 @@ from .const import (
     CONF_EXCLUSION_PATTERNS,
     CONF_TARGET_VTHERM,
     DEFAULT_EXCLUSION_PATTERNS,
+    DEFAULT_HYSTERESIS_CELSIUS,
+    DEFAULT_HYSTERESIS_FAHRENHEIT,
+    DEFAULT_MIN_DELAY_MINUTES,
     DOMAIN,
     FEATURE_MANAGER_AUTO_FAN,
     PLATFORM_NUMBER,
@@ -37,6 +41,7 @@ from .selection import (
     compute_default_rest_mode,
     compute_default_thresholds,
     filter_participants,
+    is_coherence_guard,
     select_fan_mode,
 )
 
@@ -61,16 +66,26 @@ class AutoFanFeatureManager:
 
         # The last fan_mode we sent to the underlying (to avoid resending).
         self._last_sent_fan_mode: str | None = None
+        # Runtime clock when the last fan_mode was actually sent. Never
+        # persisted: a restart must be able to send its first change at once.
+        self._last_change_at: Any = None
         # Latest evaluated values, exposed as custom attributes.
         self._last_current_temperature: float | None = None
         self._last_target_temperature: float | None = None
         self._last_dtemp: float | None = None
         self._selected_fan_mode: str | None = None
+        # The mode the minimum delay is currently holding back, and the wait
+        # still to run. Both ``None`` whenever nothing is being withheld.
+        self._withheld_fan_mode: str | None = None
+        self._withheld_remaining_seconds: int | None = None
         # fan_modes for which a threshold number has already been created.
         self._created_number_fan_modes: set[str] = set()
         self._rest_select_created = False
         self._switch_created = False
         self._sensor_created = False
+        # The two settings numbers do not depend on the fan modes.
+        self._hysteresis_created = False
+        self._min_delay_created = False
         # Cached VTherm device the entities link to (never owned by the plugin).
         self._device_entry: Any = None
 
@@ -142,6 +157,12 @@ class AutoFanFeatureManager:
             "sent_fan_mode": self._last_sent_fan_mode,
             "rest_mode": self._rest_mode(),
             "thresholds": self._current_thresholds(),
+            "effective_hysteresis": self._hysteresis(),
+            "effective_min_delay": self._min_delay(),
+            # The mode the delay is currently holding back, and how long it is
+            # still held: both ``None`` whenever nothing is being withheld.
+            "withheld_fan_mode": self._withheld_fan_mode,
+            "withheld_remaining_seconds": self._withheld_remaining_seconds,
         }
 
     def _publish_section(self) -> None:
@@ -306,6 +327,58 @@ class AutoFanFeatureManager:
         switch = self._bucket()["switch"]
         return bool(switch.is_on) if switch is not None else False
 
+    def _hysteresis(self) -> float:
+        """Return the hysteresis band in effect, in temperature units."""
+        default = (
+            DEFAULT_HYSTERESIS_FAHRENHEIT
+            if self.is_fahrenheit
+            else DEFAULT_HYSTERESIS_CELSIUS
+        )
+        entity = self._bucket().get("hysteresis")
+        value = getattr(entity, "native_value", None)
+        return float(value) if value is not None else float(default)
+
+    def _min_delay(self) -> int:
+        """Return the minimum delay between two changes, in minutes."""
+        entity = self._bucket().get("min_delay")
+        value = getattr(entity, "native_value", None)
+        return int(value) if value is not None else int(DEFAULT_MIN_DELAY_MINUTES)
+
+    def _current_temperature_for_gap(self) -> float | None:
+        """Return the temperature the gap is computed from.
+
+        The smoothed temperature is preferred because it damps the sensor
+        noise that would otherwise make the selection oscillate; the raw
+        temperature remains the fallback when the runtime does not publish one.
+        """
+        smoothed = getattr(self._vtherm, "ema_temperature", None)
+        if smoothed is not None:
+            return smoothed
+        return self._vtherm.current_temperature
+
+    def _delay_elapsed(self, now: Any) -> bool:
+        """Return True when a new change is allowed at ``now``.
+
+        The minimum delay is bypassed by the heating/cooling coherence guard,
+        which is decided by the caller before the destination is known.
+        """
+        delay = self._min_delay()
+        if delay <= 0 or self._last_change_at is None or now is None:
+            return True
+        return now - self._last_change_at >= timedelta(minutes=delay)
+
+    def _remaining_wait(self, now: Any) -> int | None:
+        """Return the seconds still to wait before a change is allowed.
+
+        Read only by the section, so a withheld change can say how long it is
+        held. ``None`` when the delay is disabled or the clock is unusable.
+        """
+        delay = self._min_delay()
+        if delay <= 0 or self._last_change_at is None or now is None:
+            return None
+        remaining = timedelta(minutes=delay) - (now - self._last_change_at)
+        return max(0, int(remaining.total_seconds()))
+
     async def _evaluate(self) -> bool:
         """Evaluate the selection and apply it to the underlying if needed."""
         fan_modes = self._vtherm.underlying_fan_modes or []
@@ -315,7 +388,7 @@ class AutoFanFeatureManager:
         target = self._vtherm.regulated_target_temperature
         if target is None:
             target = self._vtherm.target_temperature
-        current = self._vtherm.current_temperature
+        current = self._current_temperature_for_gap()
         if target is None or current is None:
             return False
 
@@ -325,18 +398,36 @@ class AutoFanFeatureManager:
         thresholds = self._current_thresholds()
         rest_mode = self._rest_mode()
         hvac_mode = self._vtherm.vtherm_hvac_mode
+        # Decided before the destination is known: the guard and a normal
+        # release can both return the rest mode, so the reason cannot be read
+        # back from the selected mode.
+        guard = is_coherence_guard(dtemp, hvac_mode)
 
-        selected = select_fan_mode(dtemp, thresholds, rest_mode, hvac_mode)
-        self._last_dtemp = dtemp
-        self._selected_fan_mode = selected
-
-        _LOGGER.debug(
-            "%s - evaluate dtemp=%.2f thresholds=%s rest=%s hvac=%s -> %s",
-            self,
+        selected = select_fan_mode(
             dtemp,
             thresholds,
             rest_mode,
             hvac_mode,
+            active_fan_mode=self._last_sent_fan_mode,
+            hysteresis=self._hysteresis(),
+        )
+        self._last_dtemp = dtemp
+        self._selected_fan_mode = selected
+
+        now = getattr(self._vtherm, "now", None)
+        delay = self._min_delay()
+
+        _LOGGER.debug(
+            "%s - evaluate dtemp=%.2f current=%.2f thresholds=%s rest=%s "
+            "hvac=%s hysteresis=%.2f min_delay=%d -> %s",
+            self,
+            dtemp,
+            current,
+            thresholds,
+            rest_mode,
+            hvac_mode,
+            self._hysteresis(),
+            delay,
             selected,
         )
 
@@ -358,19 +449,41 @@ class AutoFanFeatureManager:
             else:
                 return False
 
-        if selected != self._last_sent_fan_mode:
-            write_event_log(
-                _LOGGER,
-                self._vtherm,
-                f"Auto fan: setting underlying fan mode to '{selected}' "
-                f"because delta temp is {dtemp:.2f}",
-            )
-            await self._vtherm.async_set_underlying_fan_mode(selected)
-            self._last_sent_fan_mode = selected
-            self._update_sensor(selected)
-            return True
+        if selected == self._last_sent_fan_mode:
+            # The gap no longer asks for anything else: whatever the delay was
+            # holding back is no longer pending.
+            self._withheld_fan_mode = None
+            self._withheld_remaining_seconds = None
+            return False
 
-        return False
+        # A withheld change writes nothing at all: no event log, no sensor
+        # update and no stored pending mode. Only the read model reports it, so
+        # a mode that does not follow the gap can be explained.
+        if not guard and not self._delay_elapsed(now):
+            self._withheld_fan_mode = selected
+            self._withheld_remaining_seconds = self._remaining_wait(now)
+            _LOGGER.debug(
+                "%s - fan mode change to '%s' withheld by the minimum delay, "
+                "%ds still to wait",
+                self,
+                selected,
+                self._withheld_remaining_seconds,
+            )
+            return False
+
+        self._withheld_fan_mode = None
+        self._withheld_remaining_seconds = None
+        write_event_log(
+            _LOGGER,
+            self._vtherm,
+            f"Auto fan: setting underlying fan mode to '{selected}' "
+            f"because delta temp is {dtemp:.2f}",
+        )
+        await self._vtherm.async_set_underlying_fan_mode(selected)
+        self._last_sent_fan_mode = selected
+        self._last_change_at = now
+        self._update_sensor(selected)
+        return True
 
     def _update_sensor(self, fan_mode: str) -> None:
         """Push the sent fan_mode to the current-fan-mode sensor, if present."""
@@ -402,11 +515,13 @@ class AutoFanFeatureManager:
 
         The switch and the current-fan-mode sensor do not depend on the fan
         modes and are created as soon as their platform callbacks are
-        available. The threshold numbers and the rest select are created once
-        the underlying fan_modes are available. This is called at each cycle so
-        the entities self-heal when the underlying publishes (or changes) its
-        fan_modes later, and the threshold numbers are reconciled against the
-        exclusion patterns.
+        available. The hysteresis and minimum-delay numbers do not depend on
+        the fan modes either, so they are created at the same time. The
+        threshold numbers and the rest select are created once the underlying
+        fan_modes are available. This is called at each cycle so the entities
+        self-heal when the underlying publishes (or changes) its fan_modes
+        later, and the threshold numbers are reconciled against the exclusion
+        patterns.
         """
         self._refresh_exclusion_patterns()
 
@@ -422,17 +537,41 @@ class AutoFanFeatureManager:
         if sensor_cb is not None and not self._sensor_created:
             self._create_sensor(sensor_cb)
 
+        number_cb = registry.get(PLATFORM_NUMBER)
+        if number_cb is not None:
+            self._create_settings_numbers(number_cb)
+
         fan_modes = self._vtherm.underlying_fan_modes or []
         if not fan_modes:
             return
 
-        number_cb = registry.get(PLATFORM_NUMBER)
         if number_cb is not None:
             self._reconcile_threshold_numbers(fan_modes, number_cb)
 
         select_cb = registry.get(PLATFORM_SELECT)
         if select_cb is not None and not self._rest_select_created:
             self._create_rest_select(fan_modes, select_cb)
+
+    def _create_settings_numbers(self, add_entities) -> None:
+        """Create the hysteresis and minimum-delay ``number`` entities.
+
+        These two settings are per VTherm and independent of the fan modes, so
+        they are created before the ``fan_modes`` guard and never depend on it.
+        """
+        from .number import (  # local import to avoid a cycle
+            AutoFanHysteresisNumber,
+            AutoFanMinDelayNumber,
+        )
+
+        new_entities = []
+        if not self._hysteresis_created:
+            new_entities.append(AutoFanHysteresisNumber(self, self._temperature_unit))
+            self._hysteresis_created = True
+        if not self._min_delay_created:
+            new_entities.append(AutoFanMinDelayNumber(self))
+            self._min_delay_created = True
+        if new_entities:
+            add_entities(new_entities)
 
     def _create_switch(self, add_entities) -> None:
         """Create the auto fan enable ``switch`` entity."""

@@ -28,6 +28,9 @@ from custom_components.vtherm_auto_fan_extended.config_store import (
 from custom_components.vtherm_auto_fan_extended.const import (
     CONF_EXCLUSION_PATTERNS,
     CONF_TARGET_VTHERM,
+    DEFAULT_HYSTERESIS_CELSIUS,
+    DEFAULT_HYSTERESIS_FAHRENHEIT,
+    DEFAULT_MIN_DELAY_MINUTES,
     DOMAIN,
     ERR_INVALID_REGEX,
     ERR_INVALID_TYPE,
@@ -35,8 +38,15 @@ from custom_components.vtherm_auto_fan_extended.const import (
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_HYSTERESIS,
+    FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     FIELD_THRESHOLD_PREFIX,
+    HYSTERESIS_MAX_CELSIUS,
+    HYSTERESIS_MAX_FAHRENHEIT,
+    HYSTERESIS_MIN,
+    MIN_DELAY_MAX,
+    MIN_DELAY_MIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -414,3 +424,227 @@ async def test_rewriting_the_same_patterns_does_not_reload(hass, monkeypatch):
     await apply_values(hass, UID, {FIELD_EXCLUSION_PATTERNS: list(PATTERNS)})
 
     assert manager.refreshes == 1
+
+
+# ---------------------------------------------------------------------------
+# Group 5: the two settings values, resolved, validated and applied
+# ---------------------------------------------------------------------------
+
+
+
+
+def _settings_numbers(bucket, *, hysteresis: float, min_delay: int) -> None:
+    """Install the two settings entities in the bucket the way the platform does."""
+    bucket["hysteresis"] = FakeNumber(hysteresis)
+    bucket["min_delay"] = FakeNumber(min_delay)
+
+
+async def test_resolve_effective_surfaces_the_two_settings_values(hass):
+    """A card reading the model sees both settings beside every other value."""
+    _, bucket, _ = _setup(hass)
+    _settings_numbers(bucket, hysteresis=0.5, min_delay=7)
+
+    values = _effective(hass).values
+
+    assert values[FIELD_HYSTERESIS] == 0.5
+    assert values[FIELD_MIN_DELAY] == 7
+
+
+async def test_resolve_effective_defaults_when_the_entities_are_absent(hass):
+    """Before the numbers are created the model reports what the runtime uses."""
+    _, bucket, _ = _setup(hass)
+
+    values = _effective(hass).values
+
+    assert values[FIELD_HYSTERESIS] == DEFAULT_HYSTERESIS_CELSIUS
+    assert values[FIELD_MIN_DELAY] == DEFAULT_MIN_DELAY_MINUTES
+
+
+async def test_resolve_effective_follows_the_runtime_unit_for_the_default(hass):
+    """The Fahrenheit default is reported when Home Assistant runs in Fahrenheit."""
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    _, bucket, _ = _setup(hass)
+
+    effective = _effective(hass)
+
+    assert effective.is_fahrenheit is True
+    assert effective.values[FIELD_HYSTERESIS] == DEFAULT_HYSTERESIS_FAHRENHEIT
+
+
+@pytest.mark.parametrize("value", [True, False])
+async def test_a_boolean_hysteresis_is_refused(hass, value):
+    """A bool is an int in Python, so it must be refused explicitly."""
+    _setup(hass)
+
+    errors = validate_values({FIELD_HYSTERESIS: value}, _effective(hass))
+
+    assert errors == {FIELD_HYSTERESIS: ERR_INVALID_TYPE}
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+async def test_a_non_finite_hysteresis_is_refused(hass, value):
+    """NaN and both infinities are out of range, never silently clamped."""
+    _setup(hass)
+
+    errors = validate_values({FIELD_HYSTERESIS: value}, _effective(hass))
+
+    assert errors == {FIELD_HYSTERESIS: ERR_OUT_OF_RANGE}
+
+
+async def test_a_hysteresis_outside_the_band_is_refused(hass):
+    """Just past the maximum, and just below the minimum, are both refused."""
+    _setup(hass)
+    effective = _effective(hass)
+
+    below = validate_values({FIELD_HYSTERESIS: HYSTERESIS_MIN - 0.1}, effective)
+    above = validate_values({FIELD_HYSTERESIS: HYSTERESIS_MAX_CELSIUS + 0.1}, effective)
+
+    assert below == {FIELD_HYSTERESIS: ERR_OUT_OF_RANGE}
+    assert above == {FIELD_HYSTERESIS: ERR_OUT_OF_RANGE}
+
+
+@pytest.mark.parametrize("value", [HYSTERESIS_MIN, HYSTERESIS_MAX_CELSIUS, 0.3])
+async def test_a_hysteresis_inside_the_band_is_accepted(hass, value):
+    """Both bounds are inclusive and a value in between is accepted."""
+    _setup(hass)
+
+    assert validate_values({FIELD_HYSTERESIS: value}, _effective(hass)) == {}
+
+
+async def test_the_hysteresis_maximum_follows_the_runtime_unit(hass):
+    """The Fahrenheit maximum is served in Fahrenheit, the Celsius one in Celsius."""
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    _setup(hass)
+    celsius = _effective(hass)
+    above_celsius = validate_values(
+        {FIELD_HYSTERESIS: HYSTERESIS_MAX_CELSIUS + 0.1}, celsius
+    )
+    assert above_celsius == {FIELD_HYSTERESIS: ERR_OUT_OF_RANGE}
+
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    fahrenheit = _effective(hass)
+    assert fahrenheit.is_fahrenheit is True
+    assert validate_values({FIELD_HYSTERESIS: 3.0}, fahrenheit) == {}
+    above_fahrenheit = validate_values(
+        {FIELD_HYSTERESIS: HYSTERESIS_MAX_FAHRENHEIT + 0.1}, fahrenheit
+    )
+    assert above_fahrenheit == {FIELD_HYSTERESIS: ERR_OUT_OF_RANGE}
+    assert validate_values(
+        {FIELD_HYSTERESIS: HYSTERESIS_MAX_CELSIUS + 0.1}, fahrenheit
+    ) == {}
+
+
+@pytest.mark.parametrize("value", [True, False])
+async def test_a_boolean_min_delay_is_refused(hass, value):
+    """A bool is refused here for the same reason it is refused for a threshold."""
+    _setup(hass)
+
+    errors = validate_values({FIELD_MIN_DELAY: value}, _effective(hass))
+
+    assert errors == {FIELD_MIN_DELAY: ERR_INVALID_TYPE}
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+async def test_a_non_finite_min_delay_is_refused(hass, value):
+    """NaN and both infinities are out of range."""
+    _setup(hass)
+
+    errors = validate_values({FIELD_MIN_DELAY: value}, _effective(hass))
+
+    assert errors == {FIELD_MIN_DELAY: ERR_OUT_OF_RANGE}
+
+
+async def test_a_min_delay_outside_the_range_is_refused(hass):
+    """Above the maximum and below the minimum are both refused."""
+    _setup(hass)
+    effective = _effective(hass)
+
+    below = validate_values({FIELD_MIN_DELAY: MIN_DELAY_MIN - 1}, effective)
+    above = validate_values({FIELD_MIN_DELAY: MIN_DELAY_MAX + 1}, effective)
+
+    assert below == {FIELD_MIN_DELAY: ERR_OUT_OF_RANGE}
+    assert above == {FIELD_MIN_DELAY: ERR_OUT_OF_RANGE}
+
+
+@pytest.mark.parametrize("value", [MIN_DELAY_MIN, MIN_DELAY_MAX, 15])
+async def test_a_min_delay_inside_the_range_is_accepted(hass, value):
+    """Both bounds are inclusive and a value in between is accepted."""
+    _setup(hass)
+
+    assert validate_values({FIELD_MIN_DELAY: value}, _effective(hass)) == {}
+
+
+async def test_the_two_settings_errors_name_their_own_field(hass):
+    """A batch breaking both settings reports each under its own key."""
+    _setup(hass)
+
+    errors = validate_values(
+        {FIELD_HYSTERESIS: -1.0, FIELD_MIN_DELAY: 999}, _effective(hass)
+    )
+
+    assert errors == {
+        FIELD_HYSTERESIS: ERR_OUT_OF_RANGE,
+        FIELD_MIN_DELAY: ERR_OUT_OF_RANGE,
+    }
+
+
+async def test_a_batch_applies_the_two_settings_to_their_entities(hass):
+    """A save writes the number entities, so the card and the entity agree."""
+    _, bucket, _ = _setup(hass)
+    _settings_numbers(bucket, hysteresis=0.2, min_delay=1)
+
+    applied = await apply_values(
+        hass, UID, {FIELD_HYSTERESIS: 0.6, FIELD_MIN_DELAY: 9}
+    )
+
+    assert bucket["hysteresis"].native_value == 0.6
+    assert bucket["min_delay"].native_value == 9
+    assert applied.values[FIELD_HYSTERESIS] == 0.6
+    assert applied.values[FIELD_MIN_DELAY] == 9
+
+
+async def test_the_settings_do_not_disturb_the_rest_of_the_batch(hass):
+    """The other fields of the same batch are written as they always were."""
+    _, bucket, _ = _setup(hass)
+    _settings_numbers(bucket, hysteresis=0.2, min_delay=1)
+
+    await apply_values(
+        hass,
+        UID,
+        {
+            FIELD_HYSTERESIS: 0.4,
+            FIELD_MIN_DELAY: 3,
+            f"{FIELD_THRESHOLD_PREFIX}low": 1.5,
+            FIELD_REST_MODE: "high",
+            FIELD_ENABLED: False,
+        },
+    )
+
+    assert bucket["hysteresis"].native_value == 0.4
+    assert bucket["min_delay"].native_value == 3
+    assert bucket["numbers"]["low"].native_value == 1.5
+    assert bucket["select"].current_option == "high"
+    assert bucket["switch"].is_on is False
+
+
+async def test_a_refused_settings_batch_writes_nothing(hass):
+    """One bad setting leaves both numbers and the rest of the batch untouched."""
+    _, bucket, _ = _setup(hass)
+    _settings_numbers(bucket, hysteresis=0.2, min_delay=1)
+
+    errors = validate_values(
+        {
+            FIELD_HYSTERESIS: 0.6,
+            FIELD_MIN_DELAY: MIN_DELAY_MAX + 1,
+            f"{FIELD_THRESHOLD_PREFIX}low": 2.0,
+        },
+        _effective(hass),
+    )
+
+    assert errors == {FIELD_MIN_DELAY: ERR_OUT_OF_RANGE}
+    assert bucket["hysteresis"].writes == []
+    assert bucket["min_delay"].writes == []
+    assert bucket["numbers"]["low"].writes == []

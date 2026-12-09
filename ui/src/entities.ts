@@ -45,6 +45,14 @@ export interface AutoFanSection {
     readonly restMode: string | undefined;
     /** The threshold of each available `fan_mode`, in the order Python published them. */
     readonly thresholds: Readonly<Record<string, number | undefined>>;
+    /** The hysteresis in effect, in the temperature unit of the thermostat. */
+    readonly effectiveHysteresis: number | undefined;
+    /** The minimum delay between changes in effect, in minutes. */
+    readonly effectiveMinDelay: number | undefined;
+    /** The `fan_mode` the minimum delay is currently holding back, if any. */
+    readonly withheldFanMode: string | undefined;
+    /** The seconds still to wait before the withheld change is sent, if any. */
+    readonly withheldRemainingSeconds: number | undefined;
 }
 
 /** The state of an entity, or `undefined` when no such entity is known. */
@@ -199,6 +207,10 @@ export function sectionOf(
         sentFanMode: textOf(raw["sent_fan_mode"]),
         restMode: textOf(raw["rest_mode"]),
         thresholds: thresholdsOf(raw),
+        effectiveHysteresis: numberOf(raw["effective_hysteresis"]),
+        effectiveMinDelay: numberOf(raw["effective_min_delay"]),
+        withheldFanMode: textOf(raw["withheld_fan_mode"]),
+        withheldRemainingSeconds: numberOf(raw["withheld_remaining_seconds"]),
     };
 }
 
