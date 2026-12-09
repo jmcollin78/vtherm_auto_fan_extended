@@ -1,0 +1,25 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "strict": true,
+        "noUncheckedIndexedAccess": true,
+        "noImplicitOverride": true,
+        "noFallthroughCasesInSwitch": true,
+        "exactOptionalPropertyTypes": true,
+        "verbatimModuleSyntax": true,
+        "isolatedModules": true,
+        "skipLibCheck": true,
+        "noEmit": true,
+        "resolveJsonModule": true,
+        // Lit declares its reactive properties as class fields and relies on the
+        // semantics of the decorators-free form, which `useDefineForClassFields`
+        // would change.
+        "useDefineForClassFields": false,
+        "experimentalDecorators": false,
+        "types": ["node"]
+    },
+    "include": ["src/**/*.ts", "test/**/*.ts", "*.config.ts"]
+}

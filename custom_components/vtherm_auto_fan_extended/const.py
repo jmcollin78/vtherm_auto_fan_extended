@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 # ---------------------------------------------------------------------------
 # Integration identity
 # ---------------------------------------------------------------------------
@@ -140,3 +142,77 @@ DATA_ADD_ENTITIES = "add_entities"
 #: threshold ``number`` entities (by fan_mode), the rest-mode ``select`` and the
 #: enable ``switch`` so the manager can read their values.
 DATA_ENTITIES = "entities"
+
+# ---------------------------------------------------------------------------
+# Dashboard integration
+# ---------------------------------------------------------------------------
+
+#: Domain of the dashboard that hosts the UI plugin.
+DASHBOARD_DOMAIN = "vtherm_dashboard"
+
+#: Identifier the plugin is declared and rendered under, in Python and in JS.
+UI_PLUGIN_ID = "auto_fan"
+
+#: Dashboard version range this bundle is built against.
+DASHBOARD_VERSION = ">=0.3.0-0,<1.0"
+
+#: URL prefix serving the plugin bundle.
+STATIC_URL = f"/{DOMAIN}_static"
+
+#: Directory holding the built bundle, shipped with the component.
+WWW_DIR = Path(__file__).parent / "www"
+
+#: File name of the built bundle inside ``WWW_DIR``.
+BUNDLE_NAME = "vtherm-auto-fan-extended.js"
+
+#: Set once the ``www`` directory is served over HTTP.
+DATA_UI_STATIC_REGISTERED = "ui_static_registered"
+
+#: Set while the UI plugin is declared to the dashboard.
+DATA_UI_PLUGIN_REGISTERED = "ui_plugin_registered"
+
+#: URL the plugin was last declared with, so a version change is detected.
+DATA_UI_PLUGIN_URL = "ui_plugin_url"
+
+# ---------------------------------------------------------------------------
+# Dashboard configuration API
+# ---------------------------------------------------------------------------
+
+#: WebSocket commands served to the dashboard card.
+WS_GET_CONFIG = f"{DOMAIN}/config/get"
+WS_SAVE_CONFIG = f"{DOMAIN}/config/save"
+
+#: Set while the WebSocket commands are registered, so setup stays idempotent.
+DATA_WEBSOCKET_REGISTERED = "websocket_registered"
+
+#: Per-field error codes returned to the card. Stable: the frontend translates
+#: them, so they must not be reworded.
+ERR_INVALID_REGEX = "invalid_regex"
+
+
+# ---------------------------------------------------------------------------
+# Configuration fields served to the dashboard card
+# ---------------------------------------------------------------------------
+
+#: Keys the configuration card edits. They are also the keys of the values the
+#: plugin reports back, so a field and its value always travel together.
+FIELD_ENABLED = "enabled"
+FIELD_REST_MODE = "rest_mode"
+FIELD_EXCLUSION_PATTERNS = "exclusion_patterns"
+
+#: Threshold keys are built per fan_mode, so a threshold appears and disappears
+#: with the fan_mode it belongs to.
+FIELD_THRESHOLD_PREFIX = "threshold."
+
+#: Kinds of editable field. The card translates them into its own field
+#: definitions in one module; an unknown kind degrades to a text box.
+KIND_NUMBER = "number"
+KIND_SELECT = "select"
+KIND_BOOLEAN = "boolean"
+KIND_TEXT_LIST = "text_list"
+
+#: Per-field refusal codes. They answer "what is wrong with this control", so
+#: the card can place the message next to the control it concerns.
+ERR_UNKNOWN_FIELD = "unknown_field"
+ERR_INVALID_TYPE = "invalid_type"
+ERR_OUT_OF_RANGE = "out_of_range"

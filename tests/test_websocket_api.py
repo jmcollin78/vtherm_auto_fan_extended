@@ -1,0 +1,429 @@
+"""Tests for the WebSocket configuration API.
+
+The read command is expected to answer from what the thermostat actually has,
+not from what the defaults say: a threshold whose entity is missing must be
+absent from the answer rather than reported as zero, and the rest mode choices
+must be the fan modes the thermostat offers.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.vtherm_auto_fan_extended.const import (
+    CONF_EXCLUSION_PATTERNS,
+    CONF_TARGET_VTHERM,
+    DOMAIN,
+    FIELD_ENABLED,
+    FIELD_EXCLUSION_PATTERNS,
+    FIELD_REST_MODE,
+    FIELD_THRESHOLD_PREFIX,
+    KIND_BOOLEAN,
+    KIND_NUMBER,
+    KIND_SELECT,
+    KIND_TEXT_LIST,
+    THRESHOLD_MAX,
+    THRESHOLD_MIN,
+    DATA_WEBSOCKET_REGISTERED,
+    ERR_INVALID_TYPE,
+    ERR_OUT_OF_RANGE,
+    THRESHOLD_STEP,
+    WS_GET_CONFIG,
+    WS_SAVE_CONFIG,
+)
+from custom_components.vtherm_auto_fan_extended.registry import entity_bucket
+from custom_components.vtherm_auto_fan_extended.websocket_api import (
+    async_register_commands,
+    async_setup_commands,
+    async_unregister_commands,
+)
+
+from homeassistant.components import websocket_api
+
+UID = "vt-uid-ws"
+PATTERNS = ["low", "high.*"]
+
+
+class FakeNumber:
+    """Stand-in for a threshold entity.
+
+    The value lives in ``_attr_native_value`` and is read back through the
+    property, as on the real entity: a save writes the attribute, so a fake
+    exposing a plain attribute would not see its own write.
+    """
+
+    def __init__(self, value: float | None) -> None:
+        """Store the reported native value."""
+        self._attr_native_value = value
+
+    @property
+    def native_value(self) -> float | None:
+        """Report the stored value."""
+        return self._attr_native_value
+
+    def async_write_ha_state(self) -> None:
+        """Accept a state publication."""
+
+
+class FakeSelect:
+    """Stand-in for the rest mode select entity, shaped like the real one."""
+
+    def __init__(self, option: str | None) -> None:
+        """Store the reported option."""
+        self._attr_current_option = option
+
+    @property
+    def current_option(self) -> str | None:
+        """Report the stored option."""
+        return self._attr_current_option
+
+    def async_write_ha_state(self) -> None:
+        """Accept a state publication."""
+
+
+class FakeSwitch:
+    """Stand-in for the enable switch entity, shaped like the real one."""
+
+    def __init__(self, is_on: bool) -> None:
+        """Store the reported state."""
+        self._attr_is_on = is_on
+
+    @property
+    def is_on(self) -> bool:
+        """Report the stored state."""
+        return self._attr_is_on
+
+    def async_write_ha_state(self) -> None:
+        """Accept a state publication."""
+
+
+class FakeManager:
+    """Stand-in for a live feature manager."""
+
+    def __init__(self, fan_modes: list[str]) -> None:
+        """Store the fan modes the thermostat offers."""
+        self.available_fan_modes = fan_modes
+
+
+def _add_entry(hass, *, target: str = UID, patterns: list[str] = PATTERNS) -> MockConfigEntry:
+    """Add a loaded config entry targeting a VTherm."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_TARGET_VTHERM: target, CONF_EXCLUSION_PATTERNS: patterns},
+        title=target,
+        unique_id=target,
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def _populate(hass, *, thresholds: dict[str, float | None], rest_mode, enabled) -> None:
+    """Populate the entity bucket the way the platforms would."""
+    bucket = entity_bucket(hass, UID)
+    bucket["numbers"].update(
+        {fan_mode: FakeNumber(value) for fan_mode, value in thresholds.items()}
+    )
+    bucket["select"] = FakeSelect(rest_mode) if rest_mode is not None else None
+    bucket["switch"] = FakeSwitch(enabled) if enabled is not None else None
+
+
+def _register(hass) -> None:
+    """Register the commands the way the integration does at setup."""
+    async_register_commands(hass)
+
+
+async def _get(client, thermostat: str | None = UID) -> dict[str, Any]:
+    """Send a config/get and return its result."""
+    payload: dict[str, Any] = {"type": WS_GET_CONFIG}
+    if thermostat is not None:
+        payload["thermostat"] = thermostat
+    await client.send_json_auto_id(payload)
+    response = await client.receive_json()
+    assert response["success"], response
+    return response["result"]
+
+
+async def test_get_returns_the_thermostat_and_its_entry(hass, hass_ws_client):
+    """The answer names the thermostat and the entry that owns its settings."""
+    hass.data.setdefault(DOMAIN, {})
+    entry = _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _get(client)
+
+    assert result["thermostat"] == UID
+    assert result["entry_id"] == entry.entry_id
+
+
+async def test_values_are_the_four_editable_settings(hass, hass_ws_client):
+    """Every editable setting is reported, keyed by its field key."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5, "high": 3.0}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    values = (await _get(client))["values"]
+
+    assert values[FIELD_ENABLED] is True
+    assert values[FIELD_REST_MODE] == "low"
+    assert values[f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
+    assert values[f"{FIELD_THRESHOLD_PREFIX}high"] == 3.0
+    assert values[FIELD_EXCLUSION_PATTERNS] == PATTERNS
+
+
+async def test_threshold_entity_absent_from_the_answer_when_missing(hass, hass_ws_client):
+    """A fan mode without a threshold entity contributes no value."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    values = (await _get(client))["values"]
+
+    assert f"{FIELD_THRESHOLD_PREFIX}high" not in values
+
+
+async def test_none_value_is_reported_as_none_not_zero(hass, hass_ws_client):
+    """An existing entity with no value stays unknown."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": None}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    values = (await _get(client))["values"]
+
+    assert values[f"{FIELD_THRESHOLD_PREFIX}low"] is None
+
+
+async def test_fields_describe_one_control_per_value(hass, hass_ws_client):
+    """Each value has exactly one field, and the keys line up one for one."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5, "high": 3.0}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _get(client)
+
+    keys = [field["key"] for field in result["fields"]]
+    assert len(keys) == len(set(keys))
+    assert set(keys) == set(result["values"])
+
+
+async def test_threshold_field_carries_the_python_bounds(hass, hass_ws_client):
+    """Bounds, step and unit come from the constants, never from the card."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    fields = {field["key"]: field for field in (await _get(client))["fields"]}
+    field = fields[f"{FIELD_THRESHOLD_PREFIX}low"]
+
+    assert field["kind"] == KIND_NUMBER
+    assert field["min"] == THRESHOLD_MIN
+    assert field["max"] == THRESHOLD_MAX
+    assert field["step"] == THRESHOLD_STEP
+
+
+async def test_rest_mode_field_offers_the_fan_modes_present(hass, hass_ws_client):
+    """The rest mode choices are the fan modes the thermostat offers."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5, "high": 3.0}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    fields = {field["key"]: field for field in (await _get(client))["fields"]}
+
+    assert fields[FIELD_REST_MODE]["kind"] == KIND_SELECT
+    assert fields[FIELD_REST_MODE]["options"] == ["low", "high"]
+    assert fields[FIELD_ENABLED]["kind"] == KIND_BOOLEAN
+    assert fields[FIELD_EXCLUSION_PATTERNS]["kind"] == KIND_TEXT_LIST
+
+
+async def test_omitted_thermostat_resolves_the_only_configured_target(hass, hass_ws_client):
+    """A single configured thermostat answers a request that does not name one."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _get(client, thermostat=None)
+
+    assert result["thermostat"] == UID
+
+
+async def test_unknown_thermostat_answers_no_entry_and_no_values(hass, hass_ws_client):
+    """An unknown target is answered, not invented."""
+    hass.data.setdefault(DOMAIN, {})
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _get(client, thermostat="vt-unknown")
+
+    assert result["thermostat"] == "vt-unknown"
+    assert result["entry_id"] is None
+    assert result["values"] == {
+        FIELD_ENABLED: True,
+        FIELD_REST_MODE: None,
+        FIELD_EXCLUSION_PATTERNS: result["values"][FIELD_EXCLUSION_PATTERNS],
+    }
+
+
+async def _save(client, values: dict[str, Any], thermostat: str = UID) -> dict[str, Any]:
+    """Send a config/save and return its result, refusing nothing."""
+    await client.send_json_auto_id(
+        {"type": WS_SAVE_CONFIG, "thermostat": thermostat, "values": values}
+    )
+    response = await client.receive_json()
+    assert response["success"], response
+    return response["result"]
+
+
+async def test_save_reports_success_and_the_values_in_effect(hass, hass_ws_client):
+    """A successful save says so and carries the values now in effect."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(client, {f"{FIELD_THRESHOLD_PREFIX}low": 2.5})
+
+    assert result["saved"] is True
+    assert result["errors"] == {}
+    assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 2.5
+
+
+async def test_a_refused_save_is_a_result_not_a_transport_error(hass, hass_ws_client):
+    """A refusal answers ``saved: false`` with per-field codes."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(client, {f"{FIELD_THRESHOLD_PREFIX}low": THRESHOLD_MAX + 1})
+
+    assert result["saved"] is False
+    assert result["errors"] == {f"{FIELD_THRESHOLD_PREFIX}low": ERR_OUT_OF_RANGE}
+
+
+async def test_a_refused_save_writes_nothing(hass, hass_ws_client):
+    """The values reported after a refusal are the ones still in effect."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(
+        client,
+        {f"{FIELD_THRESHOLD_PREFIX}low": 2.5, f"{FIELD_THRESHOLD_PREFIX}high": -1.0},
+    )
+
+    assert result["saved"] is False
+    assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
+
+
+async def test_an_empty_number_is_refused_by_name_and_writes_nothing(
+    hass, hass_ws_client
+):
+    """A cleared number box arrives as ``null`` and is refused, not ignored.
+
+    The card cannot send ``undefined``, because JSON drops a key whose value is
+    ``undefined`` and the integration would answer an empty batch with success.
+    It sends ``null`` instead, which this side must refuse by name.
+    """
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(client, {f"{FIELD_THRESHOLD_PREFIX}low": None})
+
+    assert result["saved"] is False
+    assert result["errors"] == {f"{FIELD_THRESHOLD_PREFIX}low": ERR_INVALID_TYPE}
+    assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
+
+
+async def test_a_non_administrator_cannot_read_the_configuration(
+    hass, hass_ws_client, hass_read_only_access_token
+):
+    """The read discloses thresholds and patterns, so it is not a public read."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass, access_token=hass_read_only_access_token)
+    _register(hass)
+
+    await client.send_json_auto_id({"type": WS_GET_CONFIG, "thermostat": UID})
+    response = await client.receive_json()
+
+    assert not response["success"]
+    assert response["error"]["code"] == "unauthorized"
+
+
+async def test_a_non_administrator_cannot_save_and_nothing_is_written(
+    hass, hass_ws_client, hass_read_only_access_token
+):
+    """A refused write leaves the entities untouched."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass, access_token=hass_read_only_access_token)
+    _register(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": WS_SAVE_CONFIG,
+            "thermostat": UID,
+            "values": {f"{FIELD_THRESHOLD_PREFIX}low": 2.5},
+        }
+    )
+    response = await client.receive_json()
+
+    assert not response["success"]
+    assert response["error"]["code"] == "unauthorized"
+    bucket = entity_bucket(hass, UID)
+    assert bucket["numbers"]["low"].native_value == 1.5
+
+
+async def test_setting_up_twice_leaves_a_single_handler(hass):
+    """Repeating the setup must not duplicate a command."""
+    first = await async_setup_commands(hass)
+    registered = dict(hass.data[websocket_api.const.DOMAIN])
+    second = await async_setup_commands(hass)
+
+    assert first is True
+    assert second is True
+    assert hass.data[DOMAIN][DATA_WEBSOCKET_REGISTERED] is True
+    handlers = hass.data[websocket_api.const.DOMAIN]
+    assert set(handlers) == set(registered)
+    assert handlers[WS_GET_CONFIG] is registered[WS_GET_CONFIG]
+    assert handlers[WS_SAVE_CONFIG] is registered[WS_SAVE_CONFIG]
+
+
+async def test_unregistering_removes_both_commands_once(hass):
+    """Unloading the last entry withdraws the commands, harmlessly twice."""
+    await async_setup_commands(hass)
+
+    async_unregister_commands(hass)
+    async_unregister_commands(hass)
+
+    handlers = hass.data.get(websocket_api.const.DOMAIN, {})
+    assert WS_GET_CONFIG not in handlers
+    assert WS_SAVE_CONFIG not in handlers
+    assert hass.data[DOMAIN][DATA_WEBSOCKET_REGISTERED] is False

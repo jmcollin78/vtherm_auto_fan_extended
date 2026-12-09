@@ -1,0 +1,361 @@
+"""Shared validation, storage and read model for the auto fan configuration.
+
+The native config flow and the dashboard WebSocket API write the same settings.
+The rules live here so both writers refuse exactly the same input: a list of
+patterns rejected in the Home Assistant form is rejected by the configuration
+card too, with the same field and the same code.
+
+The read model lives here for the same reason: the card and the native
+configuration must report the same values. Nothing is invented. A threshold
+whose entity does not exist is left out of the answer rather than reported as
+``0``, and an unreadable setting stays ``None`` rather than becoming a default
+nobody configured.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from .const import (
+    CONF_EXCLUSION_PATTERNS,
+    CONF_TARGET_VTHERM,
+    DEFAULT_AUTO_FAN_ENABLED,
+    DEFAULT_EXCLUSION_PATTERNS,
+    DOMAIN,
+    ERR_INVALID_REGEX,
+    ERR_INVALID_TYPE,
+    ERR_OUT_OF_RANGE,
+    ERR_UNKNOWN_FIELD,
+    FIELD_ENABLED,
+    FIELD_EXCLUSION_PATTERNS,
+    FIELD_REST_MODE,
+    FIELD_THRESHOLD_PREFIX,
+    THRESHOLD_MAX,
+    THRESHOLD_MIN,
+)
+from .registry import entity_bucket, get_manager
+from .selection import (
+    compile_exclusion_patterns,
+    compute_default_rest_mode,
+    filter_participants,
+)
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+
+def invalid_patterns(patterns: list[str]) -> list[str]:
+    """Return the exclusion patterns that do not compile as regular expressions."""
+    invalid: list[str] = []
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except (re.error, TypeError):
+            invalid.append(pattern)
+    return invalid
+
+
+def validate_patterns(patterns: list[str]) -> dict[str, str]:
+    """Return the per-field errors for an exclusion pattern list."""
+    if invalid_patterns(patterns):
+        return {CONF_EXCLUSION_PATTERNS: ERR_INVALID_REGEX}
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# Read model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveConfig:
+    """The configuration in effect for one VTherm.
+
+    ``values`` is keyed by the field keys the card edits, so a field and its
+    value always travel together. ``fan_modes`` holds the rest-mode choices,
+    which the card must not invent either.
+    """
+
+    thermostat: str
+    entry_id: str | None
+    values: dict[str, Any]
+    fan_modes: tuple[str, ...]
+
+
+def _config_entries(hass: Any) -> list[Any]:
+    """Return the plugin config entries, or an empty list when unreadable."""
+    config_entries = getattr(hass, "config_entries", None)
+    if config_entries is None:
+        return []
+    try:
+        return list(config_entries.async_entries(DOMAIN))
+    except Exception:  # pylint: disable=broad-except
+        return []
+
+
+def target_entry(hass: Any, vtherm_uid: str) -> Any | None:
+    """Return the config entry that owns the settings of a VTherm."""
+    if not vtherm_uid:
+        return None
+    for entry in _config_entries(hass):
+        if entry.data.get(CONF_TARGET_VTHERM) == vtherm_uid:
+            return entry
+    return None
+
+
+def sole_target(hass: Any) -> str | None:
+    """Return the only configured target unique_id, when there is exactly one.
+
+    The card always names its thermostat. A caller that omits it is answered
+    only when there is no ambiguity about which configuration is meant.
+    """
+    targets = {
+        entry.data.get(CONF_TARGET_VTHERM)
+        for entry in _config_entries(hass)
+        if entry.data.get(CONF_TARGET_VTHERM)
+    }
+    if len(targets) == 1:
+        return targets.pop()
+    return None
+
+
+def available_fan_modes(hass: Any, vtherm_uid: str) -> list[str]:
+    """Return the fan modes the rest mode may be chosen from.
+
+    The live manager knows the underlying fan modes. Without it the threshold
+    entities are the only evidence, and an empty answer is better than a
+    guessed list: the card then offers no choice instead of a wrong one.
+    """
+    manager = get_manager(hass, vtherm_uid)
+    if manager is not None:
+        return list(manager.available_fan_modes)
+    return list(entity_bucket(hass, vtherm_uid)["numbers"])
+
+
+def _stored_patterns(entry: Any) -> list[str]:
+    """Return the exclusion patterns stored on the entry."""
+    if entry is None:
+        return list(DEFAULT_EXCLUSION_PATTERNS)
+    return list(entry.data.get(CONF_EXCLUSION_PATTERNS, DEFAULT_EXCLUSION_PATTERNS))
+
+
+def _enabled_value(bucket: dict[str, Any]) -> bool:
+    """Return the enable switch value, or its creation default."""
+    switch = bucket["switch"]
+    if switch is None:
+        return DEFAULT_AUTO_FAN_ENABLED
+    return bool(switch.is_on)
+
+
+def _rest_mode_value(bucket: dict[str, Any], fan_modes: list[str]) -> str | None:
+    """Return the rest mode in effect.
+
+    Mirrors the manager: a stored option that no longer exists is replaced by
+    the default rest mode, because that is what the runtime actually uses.
+    """
+    select = bucket["select"]
+    if select is not None and select.current_option in fan_modes:
+        return select.current_option
+    return compute_default_rest_mode(fan_modes)
+
+
+def resolve_effective(hass: Any, vtherm_uid: str) -> EffectiveConfig:
+    """Resolve the configuration in effect for one VTherm."""
+    bucket = entity_bucket(hass, vtherm_uid)
+    entry = target_entry(hass, vtherm_uid)
+    fan_modes = available_fan_modes(hass, vtherm_uid) if vtherm_uid else []
+
+    values: dict[str, Any] = {
+        FIELD_ENABLED: _enabled_value(bucket),
+        FIELD_REST_MODE: _rest_mode_value(bucket, fan_modes),
+    }
+    for fan_mode, entity in bucket["numbers"].items():
+        value = entity.native_value
+        values[f"{FIELD_THRESHOLD_PREFIX}{fan_mode}"] = (
+            float(value) if value is not None else None
+        )
+    values[FIELD_EXCLUSION_PATTERNS] = _stored_patterns(entry)
+
+    return EffectiveConfig(
+        thermostat=vtherm_uid,
+        entry_id=entry.entry_id if entry is not None else None,
+        values=values,
+        fan_modes=tuple(fan_modes),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Validation of a submitted batch
+# ---------------------------------------------------------------------------
+
+
+def _threshold_fan_mode(key: str) -> str | None:
+    """Return the fan_mode a threshold key names, or ``None`` for another key."""
+    if not key.startswith(FIELD_THRESHOLD_PREFIX):
+        return None
+    return key[len(FIELD_THRESHOLD_PREFIX) :]
+
+
+def _check_threshold(value: Any) -> str | None:
+    """Return the error code for one threshold value, or ``None`` when valid.
+
+    The bounds are the ones the threshold entity declares, so a value accepted
+    here is a value the entity accepts. ``bool`` is refused explicitly: it is
+    an ``int`` in Python, and ``True`` must not become a one degree threshold.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ERR_INVALID_TYPE
+    if value != value or value in (float("inf"), float("-inf")):
+        return ERR_OUT_OF_RANGE
+    if not THRESHOLD_MIN <= float(value) <= THRESHOLD_MAX:
+        return ERR_OUT_OF_RANGE
+    return None
+
+
+def validate_values(
+    changes: dict[str, Any], effective: EffectiveConfig
+) -> dict[str, str]:
+    """Return the per-field errors for a submitted batch.
+
+    Every faulty field is reported, not only the first: the card shows a
+    message at each control that needs one, and fixing a form one refusal at a
+    time would make a mistyped batch tedious.
+
+    An unknown key is refused rather than ignored. A card that names a field
+    the plugin does not know is out of step with it, and silently dropping the
+    value would let it report a success that did not happen.
+    """
+    errors: dict[str, str] = {}
+    known = effective.values
+
+    for key, value in changes.items():
+        if key not in known:
+            errors[key] = ERR_UNKNOWN_FIELD
+            continue
+
+        fan_mode = _threshold_fan_mode(key)
+        if fan_mode is not None:
+            error = _check_threshold(value)
+        elif key == FIELD_ENABLED:
+            error = None if isinstance(value, bool) else ERR_INVALID_TYPE
+        elif key == FIELD_REST_MODE:
+            error = (
+                None
+                if isinstance(value, str) and value in effective.fan_modes
+                else ERR_OUT_OF_RANGE
+            )
+        else:
+            error = (
+                None
+                if isinstance(value, list) and all(isinstance(p, str) for p in value)
+                else ERR_INVALID_TYPE
+            )
+        if error is not None:
+            errors[key] = error
+
+    if FIELD_EXCLUSION_PATTERNS in changes and FIELD_EXCLUSION_PATTERNS not in errors:
+        errors.update(validate_patterns(changes[FIELD_EXCLUSION_PATTERNS]))
+
+    if not errors:
+        errors.update(_validate_participants(changes, effective))
+
+    return errors
+
+
+def _validate_participants(
+    changes: dict[str, Any], effective: EffectiveConfig
+) -> dict[str, str]:
+    """Refuse a threshold the submitted patterns would exclude.
+
+    The patterns in the batch decide which thresholds exist after the save, so a
+    threshold for a fan mode the new patterns exclude describes a control that
+    will not be there. Accepting it would write a value nothing reads and then
+    delete the entity in the same save.
+    """
+    submitted = changes.get(FIELD_EXCLUSION_PATTERNS)
+    if submitted is None:
+        return {}
+
+    participants = set(
+        filter_participants(
+            list(effective.fan_modes), compile_exclusion_patterns(submitted)
+        )
+    )
+    errors: dict[str, str] = {}
+    for key in changes:
+        fan_mode = _threshold_fan_mode(key)
+        if fan_mode is not None and fan_mode not in participants:
+            errors[key] = ERR_OUT_OF_RANGE
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Applying a validated batch
+# ---------------------------------------------------------------------------
+
+
+def _publish(entity: Any, attribute: str, value: Any) -> None:
+    """Write one entity attribute and publish it.
+
+    The ``_attr_*`` assignment is the write the entity's own setter performs, and
+    it cannot fail once the batch is validated. A missing entity means the
+    setting has no control right now, which is not an error: the pattern that
+    removed it is in the same batch.
+    """
+    if entity is None:
+        return
+    setattr(entity, attribute, value)
+    write_state = getattr(entity, "async_write_ha_state", None)
+    if write_state is not None:
+        write_state()
+
+
+async def apply_values(
+    hass: HomeAssistant, thermostat: str, changes: dict[str, Any]
+) -> EffectiveConfig:
+    """Write a batch that :func:`validate_values` has already accepted.
+
+    The order is deliberate. Entity values are written first because they cannot
+    fail once validated. The patterns go into the entry last, and merging
+    ``entry.data`` is what keeps the target: the entry data holds both the target
+    and the patterns, so a bare ``data={...}`` would drop the target and orphan
+    the settings.
+
+    A pattern change reloads the integration, which reconciles the threshold
+    entities and re-evaluates everything, so the manager is not refreshed a
+    second time here. When the patterns did not change no reload happens, and the
+    manager is refreshed exactly once for the whole batch — not once per field.
+    """
+    entry = target_entry(hass, thermostat)
+    bucket = entity_bucket(hass, thermostat)
+    patterns_changed = (
+        entry is not None
+        and FIELD_EXCLUSION_PATTERNS in changes
+        and list(changes[FIELD_EXCLUSION_PATTERNS]) != _stored_patterns(entry)
+    )
+
+    for key, value in changes.items():
+        fan_mode = _threshold_fan_mode(key)
+        if fan_mode is not None:
+            _publish(bucket["numbers"].get(fan_mode), "_attr_native_value", float(value))
+        elif key == FIELD_REST_MODE:
+            _publish(bucket["select"], "_attr_current_option", value)
+        elif key == FIELD_ENABLED:
+            _publish(bucket["switch"], "_attr_is_on", value)
+
+    if patterns_changed:
+        hass.config_entries.async_update_entry(
+            entry,
+            data={
+                **entry.data,
+                CONF_EXCLUSION_PATTERNS: list(changes[FIELD_EXCLUSION_PATTERNS]),
+            },
+        )
+    else:
+        manager = get_manager(hass, thermostat)
+        if manager is not None:
+            await manager.on_config_changed()
+
+    return resolve_effective(hass, thermostat)

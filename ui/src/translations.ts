@@ -1,0 +1,115 @@
+/**
+ * The texts of the plugin.
+ *
+ * The English catalog gives the keys: the type of `t` is built from it, so a key
+ * that is written nowhere does not compile. French is complete too. A language
+ * that has no catalog falls back to English key by key, which is what the SDK
+ * does before showing the key itself, so an unsupported language shows English
+ * rather than dotted identifiers.
+ */
+
+import { defineTranslations } from "@vtherm/dashboard-sdk";
+import type { CompleteCatalog } from "@vtherm/dashboard-sdk";
+
+export const en = {
+    "contribution.card.title": "Auto fan",
+
+    "widget.title": "Auto fan",
+    "widget.disabled": "The auto fan is switched off.",
+    "widget.waiting": "No evaluation yet.",
+    "widget.current_temperature": "Current temperature",
+    "widget.target_temperature": "Target temperature",
+    "widget.gap": "Gap",
+    "widget.selected": "Selected mode",
+    "widget.sent": "Sent mode",
+    "widget.rest": "Rest mode",
+    "widget.thresholds": "Thresholds",
+    "widget.inactive": "inactive",
+
+    "config.title": "Auto fan",
+    "config.group.thresholds": "Thresholds",
+    "config.group.control": "Control",
+    "config.group.general": "Settings",
+    "config.threshold.label": "Threshold “{mode}”",
+    "config.field.enabled": "Enable the auto fan",
+    "config.field.rest_mode": "Rest mode",
+    "config.field.exclusion_patterns": "Exclusion patterns",
+    "config.action.save": "Save",
+    "config.action.saving": "Saving…",
+    "config.action.discard": "Discard",
+    "config.action.retry": "Retry",
+    "config.notice.saved": "The configuration was saved.",
+    "config.notice.unsaved": "There are unsaved changes.",
+    "config.empty": "This thermostat has no auto fan.",
+    "config.loading": "Loading…",
+
+    "error.invalid_regex": "This is not a valid regular expression.",
+    "error.unknown_field": "This field is not known to the integration.",
+    "error.invalid_type": "This value has the wrong type.",
+    "error.out_of_range": "This value is outside the allowed range.",
+    "error.unauthorized": "Only an administrator may change this configuration.",
+    "error.unknown": "The configuration could not be saved.",
+};
+
+export const fr = {
+    "contribution.card.title": "Ventilateur auto",
+
+    "widget.title": "Ventilateur auto",
+    "widget.disabled": "Le ventilateur auto est désactivé.",
+    "widget.waiting": "Aucune évaluation pour l'instant.",
+    "widget.current_temperature": "Température actuelle",
+    "widget.target_temperature": "Température cible",
+    "widget.gap": "Écart",
+    "widget.selected": "Mode retenu",
+    "widget.sent": "Mode envoyé",
+    "widget.rest": "Mode de repos",
+    "widget.thresholds": "Seuils",
+    "widget.inactive": "inactif",
+
+    "config.title": "Ventilateur auto",
+    "config.group.thresholds": "Seuils",
+    "config.group.control": "Pilotage",
+    "config.group.general": "Réglages",
+    "config.threshold.label": "Seuil « {mode} »",
+    "config.field.enabled": "Activer le ventilateur auto",
+    "config.field.rest_mode": "Mode de repos",
+    "config.field.exclusion_patterns": "Motifs d'exclusion",
+    "config.action.save": "Enregistrer",
+    "config.action.saving": "Enregistrement…",
+    "config.action.discard": "Annuler",
+    "config.action.retry": "Réessayer",
+    "config.notice.saved": "La configuration a été enregistrée.",
+    "config.notice.unsaved": "Des modifications ne sont pas enregistrées.",
+    "config.empty": "Ce thermostat n'a pas de ventilateur auto.",
+    "config.loading": "Chargement…",
+
+    "error.invalid_regex": "Ce n'est pas une expression régulière valide.",
+    "error.unknown_field": "Ce champ n'est pas connu de l'intégration.",
+    "error.invalid_type": "Cette valeur n'a pas le bon type.",
+    "error.out_of_range": "Cette valeur est hors de la plage autorisée.",
+    "error.unauthorized": "Seul un administrateur peut modifier cette configuration.",
+    "error.unknown": "La configuration n'a pas pu être enregistrée.",
+} satisfies CompleteCatalog<typeof en>;
+
+/** The catalogs of the plugin. English is the source of the keys; an unknown language falls back to it. */
+export const translations = defineTranslations(en, { fr });
+
+/** Translate a key into the language of the dashboard. */
+export const t = translations.t;
+
+export type MessageKey = keyof typeof en;
+
+/** Whether a string is a key of the English catalog. */
+export function isMessageKey(key: string): key is MessageKey {
+    return key in en;
+}
+
+/** Translate a key that may not be one, falling back to a text that is. */
+export function translateOr(key: string, fallback: MessageKey): string {
+    return isMessageKey(key) ? t(key) : t(fallback);
+}
+
+/** Translate a key that may not be one, or `undefined` when it is not. */
+export function tryTranslate(key: string): string | undefined {
+    return isMessageKey(key) ? t(key) : undefined;
+}

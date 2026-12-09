@@ -8,6 +8,22 @@ the running thermostats.
 
 ## Requirements
 
+### Requirement: Exclusion patterns have a single storage location
+
+The plugin SHALL store the exclusion patterns in exactly one place, shared by the
+native configuration step and the dashboard card, so that reading the effective
+patterns never depends on which path wrote them last.
+
+#### Scenario: Written from the card, read by the native form
+
+- **WHEN** the patterns were last written from the dashboard card
+- **THEN** the native reconfigure form shows them
+
+#### Scenario: Written from the native form, read by the card
+
+- **WHEN** the patterns were last written from the reconfigure step
+- **THEN** the dashboard card shows them
+
 ### Requirement: One configuration entry per target VTherm
 
 The plugin SHALL be configured through a config entry, one per target
@@ -16,6 +32,9 @@ The plugin SHALL be configured through a config entry, one per target
 
 The entry unique id SHALL derive from the plugin domain and the target VTherm
 unique id, so that a second entry for the same VTherm is rejected.
+
+The entry data SHALL keep the target VTherm identifier and the exclusion
+patterns; a partial write of one of them SHALL NOT be possible.
 
 #### Scenario: Creating an entry
 
@@ -34,6 +53,10 @@ unique id, so that a second entry for the same VTherm is rejected.
 - **WHEN** the selected entity has no registry entry or no unique id
 - **THEN** the form is shown again with an invalid entity error
 
+#### Scenario: Patterns written from the card
+
+- **WHEN** the patterns are written from the dashboard card
+- **THEN** the entry still targets the same VTherm
 ### Requirement: Exclusion patterns are validated
 
 The plugin SHALL accept a list of exclusion patterns, defaulted to the
@@ -42,6 +65,10 @@ does not compile as a regular expression.
 
 When a pattern is invalid, the entry SHALL NOT be saved and the form SHALL be
 shown again with an invalid regex error.
+
+The same validation SHALL apply to every path that writes the patterns, so that
+the native configuration step and the dashboard card cannot accept different
+lists.
 
 #### Scenario: Invalid regex rejected
 
@@ -54,6 +81,11 @@ shown again with an invalid regex error.
 - **WHEN** the creation form is displayed
 - **THEN** the exclusion patterns are prefilled with the default list
 
+#### Scenario: Both writers share the validation
+
+- **WHEN** a pattern list that the native form would reject is submitted from
+  the dashboard card
+- **THEN** it is rejected too
 ### Requirement: Exclusion patterns are editable via reconfigure
 
 The plugin SHALL allow editing the exclusion patterns of an existing entry
@@ -74,7 +106,6 @@ entities are reconciled against the new patterns.
 - **WHEN** the user submits an invalid pattern during reconfigure
 - **THEN** the entry is not updated
 - **AND** the reconfigure form is shown again with an invalid regex error
-
 ### Requirement: Target VTherm reload on configuration change
 
 When a configuration entry is set up while Home Assistant is already running,

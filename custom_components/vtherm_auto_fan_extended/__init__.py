@@ -24,9 +24,15 @@ from .const import (
     DATA_ENTITIES,
     DATA_FACTORY_REGISTERED,
     DATA_MANAGERS,
+    DATA_UI_PLUGIN_REGISTERED,
+    DATA_UI_PLUGIN_URL,
+    DATA_UI_STATIC_REGISTERED,
+    DATA_WEBSOCKET_REGISTERED,
     DOMAIN,
     FEATURE_MANAGER_AUTO_FAN,
 )
+from .dashboard import async_register_dashboard, async_unregister_dashboard
+from .websocket_api import async_setup_commands, async_unregister_commands
 from .factory import AutoFanManagerFactory
 
 VT_DOMAIN = "versatile_thermostat"
@@ -97,6 +103,8 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up vtherm_auto_fan_extended from YAML."""
     del config
     _register_factory(hass)
+    await async_register_dashboard(hass)
+    await async_setup_commands(hass)
     return True
 
 
@@ -166,6 +174,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up vtherm_auto_fan_extended from a config entry."""
     _ensure_domain_data(hass)[entry.entry_id] = entry.entry_id
     _register_factory(hass)
+    # The dashboard may have been installed after this integration set up, so the
+    # declaration is retried here; it is memoised and cheap once complete.
+    await async_register_dashboard(hass)
+    await async_setup_commands(hass)
 
     await _cleanup_legacy_helper_devices(hass, entry)
 
@@ -201,10 +213,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             DATA_MANAGERS,
             DATA_ADD_ENTITIES,
             DATA_ENTITIES,
+            DATA_UI_STATIC_REGISTERED,
+            DATA_UI_PLUGIN_REGISTERED,
+            DATA_UI_PLUGIN_URL,
+            DATA_WEBSOCKET_REGISTERED,
         )
     ]
     if not remaining:
         _unregister_factory(hass)
+        async_unregister_dashboard(hass)
+        async_unregister_commands(hass)
         await _reload_auto_fan_vtherms(hass)
 
     return True

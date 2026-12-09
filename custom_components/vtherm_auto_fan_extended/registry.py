@@ -27,6 +27,10 @@ def _domain_data(hass: HomeAssistant) -> dict[str, Any]:
     return hass.data.setdefault(DOMAIN, {})
 
 
+domain_data = _domain_data
+"""Public alias used by the modules that are not part of the entity platforms."""
+
+
 def managers(hass: HomeAssistant) -> dict[str, "AutoFanFeatureManager"]:
     """Return the registry of live managers keyed by VTherm unique_id."""
     return _domain_data(hass).setdefault(DATA_MANAGERS, {})

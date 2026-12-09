@@ -1,0 +1,129 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+The released versions below correspond to the git tags of this repository. The
+version being prepared is the one declared in
+`custom_components/vtherm_auto_fan_extended/manifest.json`.
+
+## [Unreleased]
+
+Target version: **`1.0.0`**, the version declared in the manifest. It is ahead
+of the last tag (`0.1.2`), so this section describes the first stable release.
+
+### Added
+
+- **Versatile Thermostat Dashboard integration.** The integration now declares
+  itself as a UI plugin to `vtherm_dashboard`, so the dashboard can load its
+  widget and its configuration card. Declared through the passive registry of
+  `vtherm_api`; the requested dashboard range is `>=0.3.0-0,<1.0`, and the
+  registry is only withdrawn when the last config entry is unloaded.
+- **Prebuilt dashboard bundle.** `www/vtherm-auto-fan-extended.js` ships
+  compiled with the integration, with the `@vtherm/dashboard-sdk` inlined, so no
+  Node.js step is needed to install or upgrade. The file is served under
+  `/vtherm_auto_fan_extended_static/`, cache-busted by the manifest version.
+- **Read-only widget** (`auto_fan.widget.overview`). Shows the current gap, the
+  selected and sent fan mode, the rest mode and every threshold, and states
+  plainly when the auto fan is switched off or has not evaluated yet.
+- **Configuration card** (`auto_fan.config.auto_fan`). Edits the thresholds, the
+  rest mode, the enable switch and the exclusion patterns. The card owns its
+  save cycle and draws no dashboard save bar of its own.
+- **WebSocket configuration API.** Two admin-only commands,
+  `vtherm_auto_fan_extended/config/get` and `vtherm_auto_fan_extended/config/save`,
+  carrying a whole batch in one call because the exclusion patterns decide which
+  thresholds exist. A refusal is answered as a result with per-field codes rather
+  than as a transport error.
+- **`auto_fan` attribute section** published on the thermostat entity, so the
+  widget reads one self-contained structure instead of assembling the state from
+  several entities.
+
+### Changed
+
+- **The configuration card draws its own surface.** The dashboard inserts a
+  plugin's configuration contribution as-is: it adds no card around it, and no
+  action bar when `save_actions` is `"component"`. The card therefore draws the
+  frame a native configuration section draws — a `ha-card` with
+  `.card-content` and `.card-actions`, 1240 px wide, using the dashboard's
+  `--vtherm-surface` and `--vtherm-border` tokens with Home Assistant's own
+  variables as fallbacks — and now looks like the dashboard's other
+  configuration widgets instead of a bare block. The frame also covers the
+  loading, empty and read-failure states.
+- **The enable switch and the rest mode sit in their own section.** They are
+  entities, not stored configuration, so they left the "Settings" group for a
+  new "Control" section that opens the card, ahead of the thresholds, with the
+  switch first. The order is set by the card, not by the order the integration
+  serves the fields in.
+- **The widget now shows the current and target temperatures behind its gap.**
+  Both values use the same Home Assistant temperature unit and precision as the
+  displayed gap.
+- **The thresholds table of the widget lists only fan modes that have a
+  threshold.** A `fan_mode` published with `None` never participates in the
+  selection, so it gets no row; drawing it as a dash read like a mode the
+  regulation could pick while it cannot. A threshold of `0` is still drawn as
+  "inactive", and the table is not drawn at all when no fan mode has one.
+- **Thresholds are published per available fan mode.** A fan mode whose
+  threshold entity is missing, or whose entity has no value yet, is reported as
+  `None` rather than omitted or reported as `0`. `None` means unknown and never
+  activates a fan mode; `0` remains a valid, inactive threshold.
+- **`vtherm_api` floor raised to `>=0.13.1`** in `requirements_dev.txt`, the
+  first release line whose UI plugin registry is byte-identical to the current
+  one.
+- **Six translation keys that nothing read are gone from the bundle**, shrinking
+  it from 58.56 kB to 57.63 kB. They described a widget title, a card icon, two
+  field help texts, a reload action and an unavailable state that the cards never
+  rendered: the widget contribution has no `title` field at all, the card declares
+  its icon literally, the served payload carries no help text and the load failure
+  shows its own message.
+- `manifest.json` declares `http` and `vtherm_dashboard` in `after_dependencies`
+  — load-order hints, not hard dependencies. Without a dashboard the integration
+  behaves exactly as before.
+
+### Fixed
+
+- The auto fan section is published while the thermostat is being built. Calling
+  the thermostat's own update hook at that point cannot reach a manager that is
+  not registered yet, and reads attributes that are assigned only after the
+  external managers load; the section is written in place instead.
+- Clearing a number box in the configuration card reported a save it had not
+  made. The emptied control produced `undefined`, which JSON drops, so the
+  integration received an empty batch, found nothing to refuse and answered
+  `saved: true` while writing nothing. The card now sends `null` for an empty
+  control, which the integration refuses by field, and the batch boundary
+  discards any remaining `undefined` value.
+
+### Documentation
+
+- `documentation/tech-docs/auto-fan-dashboard.md` — plugin declaration, version
+  range, widget, card scope, required permission and the reload consequence of a
+  patterns change.
+- `documentation/tech-docs/auto-fan-websocket-api.md` — the two commands, their
+  payloads, their per-field error codes and their test coverage.
+
+## [0.1.2] — 2026-08-16
+
+### Fixed
+
+- Device linking for single config entry ownership, for Home Assistant 2026.8.
+
+## [0.1.1] — 2026-08-16
+
+### Fixed
+
+- The auto fan stayed active in non-heating HVAC modes.
+- Hassfest manifest and config schema validation.
+
+## [0.1.0] — 2026-08-16
+
+### Added
+
+- First release: the `auto_fan` external feature manager for Versatile
+  Thermostat, with one threshold number entity per fan mode.
+- Configurable fan mode exclusion list.
+
+[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.2...HEAD
+[0.1.2]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.1...0.1.2
+[0.1.1]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.0...0.1.1
+[0.1.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/releases/tag/0.1.0

@@ -223,3 +223,17 @@ def test_select_fan_mode_all_disabled_returns_rest() -> None:
     thresholds = {"off": 0.0, "low": 0.0}
     result = select_fan_mode(5.0, thresholds, "off", VTHERM_HVAC_MODE_HEAT)
     assert result == "off"
+
+
+def test_select_fan_mode_ignores_unknown_thresholds() -> None:
+    """An unknown threshold never qualifies, even when its gap is large."""
+    thresholds: dict[str, float | None] = {"low": None, "off": 0.0}
+    result = select_fan_mode(5.0, thresholds, "off", VTHERM_HVAC_MODE_HEAT)
+    assert result == "off"
+
+
+def test_select_fan_mode_unknown_does_not_hide_a_known_threshold() -> None:
+    """A known threshold still activates next to an unknown one."""
+    thresholds: dict[str, float | None] = {"low": None, "high": 2.5, "off": 0.0}
+    result = select_fan_mode(3.0, thresholds, "off", VTHERM_HVAC_MODE_HEAT)
+    assert result == "high"
