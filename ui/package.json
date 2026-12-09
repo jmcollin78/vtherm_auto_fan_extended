@@ -1,6 +1,6 @@
 {
     "name": "vtherm-auto-fan-extended-ui",
-    "version": "0.2.0",
+    "version": "1.0.0",
     "private": true,
     "description": "VTherm Dashboard UI plugin of the Auto Fan Extended integration",
     "type": "module",

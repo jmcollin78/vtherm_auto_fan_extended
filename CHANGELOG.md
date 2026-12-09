@@ -11,8 +11,8 @@ version being prepared is the one declared in
 
 ## [Unreleased]
 
-Target version: **`0.2.0`**, the version declared in the manifest. It is ahead
-of the last tag (`0.1.2`), so this section describes what `0.2.0` adds.
+Target version: **`1.0.0`**, the version declared in the manifest. It is ahead
+of the last tag (`0.1.2`), so this section describes the first stable release.
 
 ### Added
 
