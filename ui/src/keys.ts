@@ -3,8 +3,10 @@
  *
  * They are deliberately few and literal: every one of them is also written in
  * Python, in `const.py`, and a mismatch would silently hide the feature from the
- * dashboard instead of failing loudly. A test asserts that the identifier and
- * the attribute below are the values Python declares.
+ * dashboard instead of failing loudly. The parity test asserts the identifier
+ * and the attribute below, plus the domain of the component: those three are
+ * the only ones it covers, so the rest of this module is guarded by review and
+ * by the card tests, not by a comparison with Python.
  *
  * The table of editable fields is *not* repeated here. The integration sends it
  * with every read, bounds included, so a change of a bound reaches the card
@@ -35,6 +37,9 @@ export const FIELD_REST_MODE = "rest_mode";
 /** The key of the exclusion patterns, as in `const.FIELD_EXCLUSION_PATTERNS`. */
 export const FIELD_EXCLUSION_PATTERNS = "exclusion_patterns";
 
+/** The key of the `select` that carries the fan modes, as in `const.FIELD_FAN_MODE_SELECT_ENTITY`. */
+export const FIELD_FAN_MODE_SELECT_ENTITY = "fan_mode_select_entity";
+
 /** The key of the release hysteresis, as in `const.FIELD_HYSTERESIS`. */
 export const FIELD_HYSTERESIS = "hysteresis";
 
@@ -44,6 +49,7 @@ export const FIELD_MIN_DELAY = "min_delay";
 /** The kinds the plugin serves for an editable field, as in the `const.KIND_*` values. */
 export const KIND_NUMBER = "number";
 export const KIND_SELECT = "select";
+export const KIND_ENTITY = "entity";
 export const KIND_BOOLEAN = "boolean";
 export const KIND_TEXT_LIST = "text_list";
 

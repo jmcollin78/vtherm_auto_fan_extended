@@ -15,10 +15,12 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.vtherm_auto_fan_extended.const import (
     CONF_EXCLUSION_PATTERNS,
+    CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
     DOMAIN,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
     FIELD_HYSTERESIS,
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
@@ -28,12 +30,14 @@ from custom_components.vtherm_auto_fan_extended.const import (
     HYSTERESIS_MIN,
     HYSTERESIS_STEP,
     KIND_BOOLEAN,
+    KIND_ENTITY,
     KIND_NUMBER,
     KIND_SELECT,
     KIND_TEXT_LIST,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
     MIN_DELAY_STEP,
+    SELECT_DOMAIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     DATA_WEBSOCKET_REGISTERED,
@@ -55,6 +59,7 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 UID = "vt-uid-ws"
 PATTERNS = ["low", "high.*"]
+SELECT_ENTITY = "select.fan_modes"
 
 
 class FakeNumber:
@@ -118,11 +123,23 @@ class FakeManager:
         self.available_fan_modes = fan_modes
 
 
-def _add_entry(hass, *, target: str = UID, patterns: list[str] = PATTERNS) -> MockConfigEntry:
+def _add_entry(
+    hass,
+    *,
+    target: str = UID,
+    patterns: list[str] = PATTERNS,
+    select: str | None = None,
+) -> MockConfigEntry:
     """Add a loaded config entry targeting a VTherm."""
+    data: dict[str, Any] = {
+        CONF_TARGET_VTHERM: target,
+        CONF_EXCLUSION_PATTERNS: patterns,
+    }
+    if select is not None:
+        data[CONF_FAN_MODE_SELECT_ENTITY] = select
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={CONF_TARGET_VTHERM: target, CONF_EXCLUSION_PATTERNS: patterns},
+        data=data,
         title=target,
         unique_id=target,
     )
@@ -180,10 +197,10 @@ async def test_get_returns_the_thermostat_and_its_entry(hass, hass_ws_client):
     assert result["entry_id"] == entry.entry_id
 
 
-async def test_values_are_the_six_editable_settings(hass, hass_ws_client):
+async def test_values_are_the_seven_editable_settings(hass, hass_ws_client):
     """Every editable setting is reported, keyed by its field key."""
     hass.data.setdefault(DOMAIN, {})
-    _add_entry(hass)
+    _add_entry(hass, select=SELECT_ENTITY)
     _populate(
         hass,
         thresholds={"low": 1.5, "high": 3.0},
@@ -201,6 +218,7 @@ async def test_values_are_the_six_editable_settings(hass, hass_ws_client):
     assert values[FIELD_REST_MODE] == "low"
     assert values[f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
     assert values[f"{FIELD_THRESHOLD_PREFIX}high"] == 3.0
+    assert values[FIELD_FAN_MODE_SELECT_ENTITY] == SELECT_ENTITY
     assert values[FIELD_EXCLUSION_PATTERNS] == PATTERNS
     assert values[FIELD_HYSTERESIS] == 0.4
     assert values[FIELD_MIN_DELAY] == 5
@@ -280,6 +298,30 @@ async def test_rest_mode_field_offers_the_fan_modes_present(hass, hass_ws_client
     assert fields[FIELD_EXCLUSION_PATTERNS]["kind"] == KIND_TEXT_LIST
 
 
+async def test_select_entity_field_precedes_the_exclusions(hass, hass_ws_client):
+    """The select entity field is an entity picker restricted to one domain.
+
+    Its rank in the served list is what places it on the card: the general
+    group sorts by rank and the tie with the exclusions keeps the served
+    order, so it must come before them here.
+    """
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    fields = (await _get(client))["fields"]
+    by_key = {field["key"]: field for field in fields}
+
+    assert by_key[FIELD_FAN_MODE_SELECT_ENTITY]["kind"] == KIND_ENTITY
+    assert by_key[FIELD_FAN_MODE_SELECT_ENTITY]["domains"] == [SELECT_DOMAIN]
+
+    keys = [field["key"] for field in fields]
+    select_index = keys.index(FIELD_FAN_MODE_SELECT_ENTITY)
+    assert select_index < keys.index(FIELD_EXCLUSION_PATTERNS)
+
+
 async def test_omitted_thermostat_resolves_the_only_configured_target(hass, hass_ws_client):
     """A single configured thermostat answers a request that does not name one."""
     hass.data.setdefault(DOMAIN, {})
@@ -307,6 +349,7 @@ async def test_unknown_thermostat_answers_no_entry_and_no_values(hass, hass_ws_c
         FIELD_ENABLED: True,
         FIELD_REST_MODE: None,
         FIELD_EXCLUSION_PATTERNS: result["values"][FIELD_EXCLUSION_PATTERNS],
+        FIELD_FAN_MODE_SELECT_ENTITY: None,
         FIELD_HYSTERESIS: result["values"][FIELD_HYSTERESIS],
         FIELD_MIN_DELAY: result["values"][FIELD_MIN_DELAY],
     }

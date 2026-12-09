@@ -34,6 +34,13 @@ CONF_TARGET_VTHERM = "target_vtherm_unique_id"
 #: Regular-expression patterns excluding fan_modes from threshold creation.
 CONF_EXCLUSION_PATTERNS = "exclusion_patterns"
 
+#: Optional ``select`` entity supplying the fan modes of the underlying climate.
+CONF_FAN_MODE_SELECT_ENTITY = "fan_mode_select_entity"
+
+#: Key holding the underlying entity list of a VTherm config entry. Mirrors the
+#: core's ``CONF_UNDERLYING_LIST``, which ``vtherm_api`` does not export.
+CONF_UNDERLYING_ENTITY_IDS = "underlying_entity_ids"
+
 # ---------------------------------------------------------------------------
 # VTherm HVAC mode values (mirrored from the core)
 # ---------------------------------------------------------------------------
@@ -171,6 +178,12 @@ DATA_ENTITIES = "entities"
 #: Domain of the dashboard that hosts the UI plugin.
 DASHBOARD_DOMAIN = "vtherm_dashboard"
 
+#: Domain of the ``select`` entities the plugin can read its fan modes from.
+SELECT_DOMAIN = "select"
+
+#: Domain of the climate entities the plugin drives by fan mode.
+CLIMATE_DOMAIN = "climate"
+
 #: Identifier the plugin is declared and rendered under, in Python and in JS.
 UI_PLUGIN_ID = "auto_fan"
 
@@ -219,6 +232,7 @@ ERR_INVALID_REGEX = "invalid_regex"
 #: plugin reports back, so a field and its value always travel together.
 FIELD_ENABLED = "enabled"
 FIELD_REST_MODE = "rest_mode"
+FIELD_FAN_MODE_SELECT_ENTITY = "fan_mode_select_entity"
 FIELD_EXCLUSION_PATTERNS = "exclusion_patterns"
 FIELD_HYSTERESIS = "hysteresis"
 FIELD_MIN_DELAY = "min_delay"
@@ -233,6 +247,7 @@ KIND_NUMBER = "number"
 KIND_SELECT = "select"
 KIND_BOOLEAN = "boolean"
 KIND_TEXT_LIST = "text_list"
+KIND_ENTITY = "entity"
 
 #: Per-field refusal codes. They answer "what is wrong with this control", so
 #: the card can place the message next to the control it concerns.

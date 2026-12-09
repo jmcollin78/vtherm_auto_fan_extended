@@ -13,11 +13,18 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from homeassistant import config_entries
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from voluptuous import Invalid
 
 from custom_components.vtherm_auto_fan_extended import _async_update_options
-from custom_components.vtherm_auto_fan_extended.config_flow import AutoFanConfigFlow
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-
+from custom_components.vtherm_auto_fan_extended.config_flow import (
+    AutoFanConfigFlow,
+    _reconfigure_schema,
+    _user_schema,
+)
 from custom_components.vtherm_auto_fan_extended.config_store import (
     apply_values,
     invalid_patterns,
@@ -27,6 +34,7 @@ from custom_components.vtherm_auto_fan_extended.config_store import (
 )
 from custom_components.vtherm_auto_fan_extended.const import (
     CONF_EXCLUSION_PATTERNS,
+    CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
     DEFAULT_HYSTERESIS_CELSIUS,
     DEFAULT_HYSTERESIS_FAHRENHEIT,
@@ -38,6 +46,7 @@ from custom_components.vtherm_auto_fan_extended.const import (
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
     FIELD_HYSTERESIS,
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
@@ -203,11 +212,23 @@ def _install_manager(hass, manager: FakeManager) -> None:
     managers(hass)[UID] = manager
 
 
-def _setup(hass, *, patterns: list[str] = PATTERNS, fan_modes=("low", "high")):
+def _setup(
+    hass,
+    *,
+    patterns: list[str] = PATTERNS,
+    fan_modes=("low", "high"),
+    select_entity: str | None = None,
+):
     """Install an entry, its entities, its manager and return the pieces."""
+    data: dict[str, Any] = {
+        CONF_TARGET_VTHERM: UID,
+        CONF_EXCLUSION_PATTERNS: patterns,
+    }
+    if select_entity is not None:
+        data[CONF_FAN_MODE_SELECT_ENTITY] = select_entity
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={CONF_TARGET_VTHERM: UID, CONF_EXCLUSION_PATTERNS: patterns},
+        data=data,
         title=UID,
         unique_id=UID,
     )
@@ -648,3 +669,376 @@ async def test_a_refused_settings_batch_writes_nothing(hass):
     assert bucket["hysteresis"].writes == []
     assert bucket["min_delay"].writes == []
     assert bucket["numbers"]["low"].writes == []
+
+
+# ---------------------------------------------------------------------------
+# Group 4: the optional fan-mode select entity, stored on the entry
+# ---------------------------------------------------------------------------
+
+DECLARED_SELECT = "select.fake_fan_modes"
+
+
+def _no_reload() -> Any:
+    """Return a reload stand-in that reports success and records nothing."""
+
+    async def _reload(entry_id: str) -> bool:
+        return True
+
+    return _reload
+
+
+def test_resolve_effective_surfaces_the_declared_select(hass):
+    """A declared select reaches the card and the form through the values."""
+    _setup(hass, select_entity=DECLARED_SELECT)
+
+    assert _effective(hass).values[FIELD_FAN_MODE_SELECT_ENTITY] == DECLARED_SELECT
+
+
+def test_resolve_effective_reports_no_select_when_none_is_declared(hass):
+    """An entry without the setting reports ``None``, not a missing key."""
+    _setup(hass)
+
+    values = _effective(hass).values
+
+    assert FIELD_FAN_MODE_SELECT_ENTITY in values
+    assert values[FIELD_FAN_MODE_SELECT_ENTITY] is None
+
+
+def test_a_declared_select_is_accepted(hass):
+    """A select entity id is the value the setting wants."""
+    _setup(hass)
+
+    errors = validate_values(
+        {FIELD_FAN_MODE_SELECT_ENTITY: "select.modes"},
+        _effective(hass),
+    )
+
+    assert errors == {}
+
+
+def test_clearing_the_select_is_accepted(hass):
+    """The setting is optional, so ``None`` must be a valid batch."""
+    _setup(hass, select_entity=DECLARED_SELECT)
+
+    assert validate_values({FIELD_FAN_MODE_SELECT_ENTITY: None}, _effective(hass)) == {}
+
+
+def test_a_climate_is_refused_as_the_select(hass):
+    """The setting names a select; a climate would be read as a missing select."""
+    _setup(hass)
+
+    errors = validate_values(
+        {FIELD_FAN_MODE_SELECT_ENTITY: "climate.underlying"},
+        _effective(hass),
+    )
+
+    assert errors == {FIELD_FAN_MODE_SELECT_ENTITY: ERR_INVALID_TYPE}
+
+
+@pytest.mark.parametrize("value", [5, True, ["select.a"], ""])
+def test_a_non_select_value_is_refused(hass, value):
+    """Anything that is not a populated ``select.*`` id is refused."""
+    _setup(hass)
+
+    errors = validate_values({FIELD_FAN_MODE_SELECT_ENTITY: value}, _effective(hass))
+
+    assert errors == {FIELD_FAN_MODE_SELECT_ENTITY: ERR_INVALID_TYPE}
+
+
+def test_a_climate_is_not_silently_accepted_as_the_patterns(hass):
+    """A climate id sent to the patterns field is a type error, not a pattern."""
+    _setup(hass)
+
+    errors = validate_values(
+        {FIELD_EXCLUSION_PATTERNS: "climate.underlying"},
+        _effective(hass),
+    )
+
+    assert errors == {FIELD_EXCLUSION_PATTERNS: ERR_INVALID_TYPE}
+
+
+async def test_one_save_writes_both_entry_settings_once(hass, monkeypatch):
+    """Patterns and select in one batch mean one entry write and one reload."""
+    entry, _, _ = _setup(hass, select_entity=DECLARED_SELECT)
+    entry.add_update_listener(_async_update_options)
+
+    writes: list[dict[str, Any]] = []
+    original = hass.config_entries.async_update_entry
+
+    def _record(target, **kwargs):
+        writes.append(kwargs)
+        return original(target, **kwargs)
+
+    reloads: list[str] = []
+
+    async def _reload(entry_id: str) -> bool:
+        reloads.append(entry_id)
+        return True
+
+    monkeypatch.setattr(hass.config_entries, "async_update_entry", _record)
+    monkeypatch.setattr(hass.config_entries, "async_reload", _reload)
+
+    await apply_values(
+        hass,
+        UID,
+        {
+            FIELD_EXCLUSION_PATTERNS: ["medium"],
+            FIELD_FAN_MODE_SELECT_ENTITY: "select.other_modes",
+        },
+    )
+
+    assert len(writes) == 1
+    assert writes[0]["data"] == {
+        CONF_TARGET_VTHERM: UID,
+        CONF_EXCLUSION_PATTERNS: ["medium"],
+        CONF_FAN_MODE_SELECT_ENTITY: "select.other_modes",
+    }
+    assert reloads == [entry.entry_id]
+
+
+async def test_clearing_the_select_removes_its_key(hass, monkeypatch):
+    """Clearing the setting drops the key: the entry must not store ``None``."""
+    entry, _, _ = _setup(hass, select_entity=DECLARED_SELECT)
+    monkeypatch.setattr(hass.config_entries, "async_reload", _no_reload())
+    entry.add_update_listener(_async_update_options)
+
+    await apply_values(hass, UID, {FIELD_FAN_MODE_SELECT_ENTITY: None})
+
+    assert CONF_FAN_MODE_SELECT_ENTITY not in entry.data
+    assert entry.data[CONF_TARGET_VTHERM] == UID
+
+
+async def test_declaring_the_select_keeps_the_patterns(hass, monkeypatch):
+    """The select write merges the entry data, so the patterns survive it."""
+    entry, _, _ = _setup(hass, patterns=["low"])
+    monkeypatch.setattr(hass.config_entries, "async_reload", _no_reload())
+    entry.add_update_listener(_async_update_options)
+
+    await apply_values(hass, UID, {FIELD_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT})
+
+    assert entry.data[CONF_EXCLUSION_PATTERNS] == ["low"]
+    assert entry.data[CONF_FAN_MODE_SELECT_ENTITY] == DECLARED_SELECT
+
+
+async def test_rewriting_the_same_select_does_not_reload(hass, monkeypatch):
+    """A batch that repeats the declared select changes no entry data."""
+    _, _, manager = _setup(hass, select_entity=DECLARED_SELECT)
+    monkeypatch.setattr(
+        hass.config_entries,
+        "async_update_entry",
+        lambda *args, **kwargs: pytest.fail("entry should not be written"),
+    )
+
+    await apply_values(hass, UID, {FIELD_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT})
+
+    assert manager.refreshes == 1
+
+
+# ---------------------------------------------------------------------------
+# Group 5: the native forms offer the select entity before the patterns
+# ---------------------------------------------------------------------------
+
+FLOW_UID = "flow-uid-abc"
+
+
+def _marker_keys(schema) -> list[str]:
+    """Return the schema's declared key order."""
+    return [str(marker) for marker in schema.schema]
+
+
+def _marker(schema, key: str):
+    """Return the marker declared for ``key``."""
+    for marker in schema.schema:
+        if str(marker) == key:
+            return marker
+    raise AssertionError(f"{key} is not declared")
+
+
+def _flow(hass) -> AutoFanConfigFlow:
+    """Build a flow bound to ``hass`` with a writable context."""
+    flow = AutoFanConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+    return flow
+
+
+def _register_climate(hass, uid: str = FLOW_UID):
+    """Register a VTherm climate and return its registry entry."""
+    registry = entity_registry.async_get(hass)
+    return registry.async_get_or_create(
+        "climate",
+        "versatile_thermostat",
+        uid,
+        suggested_object_id="vt_living",
+    )
+
+
+def test_both_forms_offer_the_select_before_the_patterns():
+    """Every step reads target, select entity, then the exclusion patterns."""
+    assert _marker_keys(_user_schema()) == [
+        CONF_TARGET_VTHERM,
+        CONF_FAN_MODE_SELECT_ENTITY,
+        CONF_EXCLUSION_PATTERNS,
+    ]
+    assert _marker_keys(_reconfigure_schema([], None)) == [
+        CONF_FAN_MODE_SELECT_ENTITY,
+        CONF_EXCLUSION_PATTERNS,
+    ]
+
+
+def test_the_reconfigure_form_prefills_the_declared_select():
+    """A value stored by the card comes back as the form's suggested value."""
+    schema = _reconfigure_schema(["low"], DECLARED_SELECT)
+
+    marker = _marker(schema, CONF_FAN_MODE_SELECT_ENTITY)
+
+    assert marker.description == {"suggested_value": DECLARED_SELECT}
+
+
+def test_the_reconfigure_form_prefills_nothing_without_a_select():
+    """Without the setting the field is offered empty, not populated."""
+    marker = _marker(_reconfigure_schema(["low"], None), "fan_mode_select_entity")
+
+    assert getattr(marker, "description", None) is None
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [_user_schema(), _reconfigure_schema([], None)],
+    ids=["user", "reconfigure"],
+)
+def test_the_form_refuses_a_climate_as_the_select(schema):
+    """The form's half of the shared rule: only a select is a select."""
+    with pytest.raises(Invalid):
+        schema({CONF_FAN_MODE_SELECT_ENTITY: "climate.underlying"})
+
+
+async def test_creating_without_a_select_stores_no_key(hass):
+    """The setting is optional, so a create without it leaves the data alone."""
+    reg = _register_climate(hass)
+
+    result = await _flow(hass).async_step_user(
+        {CONF_TARGET_VTHERM: reg.entity_id, CONF_EXCLUSION_PATTERNS: ["low"]}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {
+        CONF_TARGET_VTHERM: FLOW_UID,
+        CONF_EXCLUSION_PATTERNS: ["low"],
+    }
+
+
+async def test_creating_with_a_select_stores_it(hass):
+    """A declared select is stored alongside the target and the patterns."""
+    reg = _register_climate(hass)
+
+    result = await _flow(hass).async_step_user(
+        {
+            CONF_TARGET_VTHERM: reg.entity_id,
+            CONF_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT,
+            CONF_EXCLUSION_PATTERNS: ["low"],
+        }
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_FAN_MODE_SELECT_ENTITY] == DECLARED_SELECT
+
+
+async def _add_entry(hass, data: dict[str, Any]) -> MockConfigEntry:
+    """Install the entry a reconfigure step edits."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=data,
+        title=f"climate.{FLOW_UID}",
+        unique_id=f"{DOMAIN}-{FLOW_UID}",
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def _reconfigure_flow(hass, entry: MockConfigEntry) -> AutoFanConfigFlow:
+    """Build a flow positioned on the reconfigure step of ``entry``."""
+    flow = _flow(hass)
+    flow.context = {
+        "entry_id": entry.entry_id,
+        "source": config_entries.SOURCE_RECONFIGURE,
+    }
+    return flow
+
+
+async def test_editing_the_patterns_keeps_the_select(hass):
+    """A patterns edit must not drop a select the user declared earlier."""
+    entry = await _add_entry(
+        hass,
+        {
+            CONF_TARGET_VTHERM: FLOW_UID,
+            CONF_EXCLUSION_PATTERNS: ["low"],
+            CONF_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT,
+        },
+    )
+
+    await _reconfigure_flow(hass, entry).async_step_reconfigure(
+        {
+            CONF_EXCLUSION_PATTERNS: ["high"],
+            CONF_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT,
+        }
+    )
+
+    assert entry.data[CONF_EXCLUSION_PATTERNS] == ["high"]
+    assert entry.data[CONF_FAN_MODE_SELECT_ENTITY] == DECLARED_SELECT
+
+
+async def test_editing_the_select_keeps_the_patterns(hass):
+    """A select edit must not drop the patterns the entry already holds."""
+    entry = await _add_entry(
+        hass,
+        {CONF_TARGET_VTHERM: FLOW_UID, CONF_EXCLUSION_PATTERNS: ["low"]},
+    )
+
+    await _reconfigure_flow(hass, entry).async_step_reconfigure(
+        {CONF_EXCLUSION_PATTERNS: ["low"], CONF_FAN_MODE_SELECT_ENTITY: "select.other"}
+    )
+
+    assert entry.data[CONF_EXCLUSION_PATTERNS] == ["low"]
+    assert entry.data[CONF_FAN_MODE_SELECT_ENTITY] == "select.other"
+
+
+async def test_clearing_the_select_from_the_form_removes_the_key(hass):
+    """Clearing the setting drops the key rather than storing ``None``."""
+    entry = await _add_entry(
+        hass,
+        {
+            CONF_TARGET_VTHERM: FLOW_UID,
+            CONF_EXCLUSION_PATTERNS: ["low"],
+            CONF_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT,
+        },
+    )
+
+    await _reconfigure_flow(hass, entry).async_step_reconfigure(
+        {CONF_EXCLUSION_PATTERNS: ["low"]}
+    )
+
+    assert CONF_FAN_MODE_SELECT_ENTITY not in entry.data
+    assert entry.data[CONF_TARGET_VTHERM] == FLOW_UID
+
+
+async def test_a_pattern_error_keeps_the_typed_select(hass):
+    """The form re-shows with the select the user just typed, not the old one."""
+    entry = await _add_entry(
+        hass,
+        {
+            CONF_TARGET_VTHERM: FLOW_UID,
+            CONF_EXCLUSION_PATTERNS: ["low"],
+            CONF_FAN_MODE_SELECT_ENTITY: DECLARED_SELECT,
+        },
+    )
+
+    result = await _reconfigure_flow(hass, entry).async_step_reconfigure(
+        {CONF_EXCLUSION_PATTERNS: ["["], CONF_FAN_MODE_SELECT_ENTITY: "select.other"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_EXCLUSION_PATTERNS: ERR_INVALID_REGEX}
+    marker = _marker(result["data_schema"], CONF_FAN_MODE_SELECT_ENTITY)
+    assert marker.description == {"suggested_value": "select.other"}
+    assert entry.data[CONF_FAN_MODE_SELECT_ENTITY] == DECLARED_SELECT

@@ -447,6 +447,16 @@ export class AutoFanConfigCard extends AutoFanElement {
         `;
     }
 
+    /**
+     * Draw one editable field.
+     *
+     * `.required` is bound explicitly because `ha-selector` defaults it to
+     * `true`: left unbound, every field would be drawn with a required marker,
+     * and Home Assistant's picker also hides its clear button while a field is
+     * required, which would make a stored value impossible to remove here.
+     * Nothing in this card is required — a value the integration refuses is
+     * answered by the save, not by the control.
+     */
     private _renderField(field: FieldPayload): TemplateResult {
         const error = this._errors[field.key];
         const value = this._draft[field.key];
@@ -458,6 +468,7 @@ export class AutoFanConfigCard extends AutoFanElement {
                     .value=${value}
                     .label=${labelOf(field)}
                     .disabled=${this._busy}
+                    .required=${false}
                     @value-changed=${(event: CustomEvent<{ value: unknown }>) =>
                         this._onFieldChanged(field, event.detail.value)}
                 ></ha-selector>

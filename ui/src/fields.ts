@@ -12,7 +12,13 @@ import { selectorOf } from "@vtherm/dashboard-sdk";
 import type { FieldDefinition, HaSelector } from "@vtherm/dashboard-sdk";
 
 import type { FieldPayload } from "./config-api.js";
-import { KIND_BOOLEAN, KIND_NUMBER, KIND_SELECT, KIND_TEXT_LIST } from "./keys.js";
+import {
+    KIND_BOOLEAN,
+    KIND_ENTITY,
+    KIND_NUMBER,
+    KIND_SELECT,
+    KIND_TEXT_LIST,
+} from "./keys.js";
 
 /** The definition of a field, ready for `selectorOf`. */
 export function definitionOf(field: FieldPayload): FieldDefinition {
@@ -34,6 +40,14 @@ export function definitionOf(field: FieldPayload): FieldDefinition {
             return { type: "text_list", key: field.key };
         case KIND_SELECT:
             return { type: "select", key: field.key, options: optionsOf(field) };
+        case KIND_ENTITY:
+            // The filter is the only thing an entity field carries, and its
+            // absence would open the picker to every domain of the house.
+            return {
+                type: "entity",
+                key: field.key,
+                ...(field.domains === undefined ? {} : { domains: field.domains }),
+            };
         default:
             return { type: "text", key: field.key };
     }

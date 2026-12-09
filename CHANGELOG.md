@@ -12,6 +12,64 @@ its section is dated and moved here from `[Unreleased]`.
 
 ## [Unreleased]
 
+## [1.2.0-beta1] — 2026-12-09
+
+### Added
+
+- **Optional fan-mode select entity.** A climate may keep its fan speeds in a
+  separate `select` entity instead of publishing `fan_modes`, which until now
+  locked the auto fan out of it. A new optional `Fan-mode select entity` setting
+  declares that entity, in the native config flow and in the dashboard
+  configuration card, where it sits before the exclusion patterns. When it is
+  declared and usable, its `options` **replace** the `fan_modes` of the
+  underlying climate; everything downstream works on that list unchanged — the
+  exclusion patterns, the per-`fan_mode` thresholds, the rest-mode select,
+  hysteresis, the minimum delay and the coherence guards.
+- **The list is re-read every cycle.** The declared select's `options` are read
+  from the entity on each evaluation, so a list that appears, changes or empties
+  is followed with no reload and no configuration change. A select that reports
+  `unavailable` or `unknown`, or that publishes an empty option list, is not
+  used: the cycle falls back to the underlying climate and the reported source
+  says which entity supplied the modes, so a deliberate fallback is
+  distinguishable from a configuration that never declared a select.
+- **The command follows the list.** The selected mode is written to the entity
+  that supplied it — `select.select_option` on the declared select, or the
+  climate's own fan-mode command when the modes came from the climate. No
+  fan-mode command is sent to a climate that exposes none, and a select write
+  that fails is logged without being recorded as sent or claimed in the event
+  log.
+- **The `auto_fan` section gained two keys** — `fan_mode_source` and
+  `fan_mode_destination` — naming the entity the modes came from and the one the
+  command is written to. Both are declared unconditionally, so a consumer can
+  tell an unknown value from a missing key. They name the same entity today and
+  are published apart so a later split stays a local change.
+- **The configuration card can edit the setting.** The WebSocket contract serves
+  it as a new `entity` field kind carrying its domain filter, so the picker and
+  the native form restrict to the same domain from a single source.
+
+### Changed
+
+- **A climate without `fan_modes` is no longer inert.** The auto fan reports
+  itself as configured from the effective fan-mode list rather than from the
+  climate's own, so a select that supplies the modes is enough, and its entities
+  are created or healed as soon as either source provides modes. The scope test
+  is unchanged: `over_climate` thermostats only.
+
+### Fixed
+
+- **No configuration field is drawn as required.** The card left the `required`
+  flag of Home Assistant's selector unbound, and that control defaults it to on,
+  so every field carried a required marker and the entity picker hid its clear
+  button once a value was stored — which left a declared fan-mode select entity
+  with no way out of the card. The flag is now bound to off explicitly, so the
+  marker is gone and a stored entity can be cleared and saved away.
+
+**Backward compatibility.** An entry that declares no select behaves exactly as
+before: the underlying climate's `fan_modes` are the list, the climate receives
+the command, and the two new keys name the climate once the first cycle has run.
+No migration is needed — the datum is optional and clearing the setting removes
+it from the entry.
+
 ## [1.1.0] — 2026-12-09
 
 ### Added
@@ -157,7 +215,8 @@ never applied. Keep one of the two settings at `0` when this matters.
   Thermostat, with one threshold number entity per fan mode.
 - Configurable fan mode exclusion list.
 
-[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.2.0-beta1...HEAD
+[1.2.0-beta1]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.1.0...v1.2.0-beta1
 [1.1.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.2...v1.0.0
 [0.1.2]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.1...0.1.2

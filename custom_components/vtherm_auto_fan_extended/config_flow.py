@@ -5,17 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN
 from homeassistant.config_entries import ConfigFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .config_store import validate_patterns
 from .const import (
+    CLIMATE_DOMAIN,
     CONF_EXCLUSION_PATTERNS,
+    CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
     DEFAULT_EXCLUSION_PATTERNS,
     DOMAIN,
+    SELECT_DOMAIN,
 )
 
 
@@ -31,13 +33,40 @@ def _patterns_selector(options: list[str]) -> selector.SelectSelector:
     )
 
 
+def _select_field(current: str | None) -> vol.Marker:
+    """Declare the optional fan-mode select field, prefilled when known."""
+    if current is None:
+        return vol.Optional(CONF_FAN_MODE_SELECT_ENTITY)
+    return vol.Optional(
+        CONF_FAN_MODE_SELECT_ENTITY,
+        description={"suggested_value": current},
+    )
+
+
+def _select_selector() -> selector.EntitySelector:
+    """Build the entity selector for the optional fan-mode select.
+
+    The domain restriction is the form's half of the rule the card enforces
+    through the shared validation: a climate or a sensor is not a fan-mode list.
+    """
+    return selector.EntitySelector(
+        selector.EntitySelectorConfig(domain=SELECT_DOMAIN)
+    )
+
+
 def _user_schema() -> vol.Schema:
-    """Build the initial config schema (target VTherm + exclusion patterns)."""
+    """Build the initial config schema.
+
+    The fan-mode select sits ahead of the exclusion patterns so both steps read
+    target, select, patterns, and the new setting is reached before the field a
+    user is most likely to edit last.
+    """
     return vol.Schema(
         {
             vol.Required(CONF_TARGET_VTHERM): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=CLIMATE_DOMAIN)
             ),
+            _select_field(None): _select_selector(),
             vol.Optional(
                 CONF_EXCLUSION_PATTERNS,
                 default=list(DEFAULT_EXCLUSION_PATTERNS),
@@ -46,10 +75,13 @@ def _user_schema() -> vol.Schema:
     )
 
 
-def _reconfigure_schema(current: list[str]) -> vol.Schema:
-    """Build the reconfigure schema (exclusion patterns only)."""
+def _reconfigure_schema(
+    current: list[str], select_entity: str | None
+) -> vol.Schema:
+    """Build the reconfigure schema in the same order as the creation form."""
     return vol.Schema(
         {
+            _select_field(select_entity): _select_selector(),
             vol.Optional(
                 CONF_EXCLUSION_PATTERNS,
                 default=list(current),
@@ -96,38 +128,47 @@ class AutoFanConfigFlow(ConfigFlow, domain=DOMAIN):
 
             state = self.hass.states.get(entity_id)
             title = state.name if state is not None else entity_id
-            return self.async_create_entry(
-                title=title,
-                data={
-                    CONF_TARGET_VTHERM: target_unique_id,
-                    CONF_EXCLUSION_PATTERNS: patterns,
-                },
-            )
+            data: dict[str, Any] = {
+                CONF_TARGET_VTHERM: target_unique_id,
+                CONF_EXCLUSION_PATTERNS: patterns,
+            }
+            select_entity = user_input.get(CONF_FAN_MODE_SELECT_ENTITY)
+            if select_entity:
+                data[CONF_FAN_MODE_SELECT_ENTITY] = select_entity
+            return self.async_create_entry(title=title, data=data)
 
         return self.async_show_form(step_id="user", data_schema=_user_schema())
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
-        """Edit the exclusion patterns of an existing entry (target fixed)."""
+        """Edit the exclusion patterns and the fan-mode source (target fixed)."""
         entry = self._get_reconfigure_entry()
         current = entry.data.get(
             CONF_EXCLUSION_PATTERNS, list(DEFAULT_EXCLUSION_PATTERNS)
         )
+        current_select = entry.data.get(CONF_FAN_MODE_SELECT_ENTITY) or None
 
         if user_input is not None:
             patterns = user_input.get(CONF_EXCLUSION_PATTERNS, list(current))
             if errors := validate_patterns(patterns):
+                select_entity = user_input.get(CONF_FAN_MODE_SELECT_ENTITY)
                 return self.async_show_form(
                     step_id="reconfigure",
-                    data_schema=_reconfigure_schema(patterns),
+                    data_schema=_reconfigure_schema(
+                        patterns, select_entity or current_select
+                    ),
                     errors=errors,
                 )
-            return self.async_update_reload_and_abort(
-                entry,
-                data={**entry.data, CONF_EXCLUSION_PATTERNS: patterns},
-            )
+
+            data = {**entry.data, CONF_EXCLUSION_PATTERNS: patterns}
+            select_entity = user_input.get(CONF_FAN_MODE_SELECT_ENTITY)
+            if select_entity:
+                data[CONF_FAN_MODE_SELECT_ENTITY] = select_entity
+            else:
+                data.pop(CONF_FAN_MODE_SELECT_ENTITY, None)
+            return self.async_update_reload_and_abort(entry, data=data)
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_reconfigure_schema(current),
+            data_schema=_reconfigure_schema(current, current_select),
         )
 

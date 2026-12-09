@@ -9,6 +9,7 @@ can be unit tested in isolation.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from .const import (
     DEFAULT_THRESHOLD_END_CELSIUS,
@@ -20,6 +21,58 @@ from .const import (
     VTHERM_HVAC_MODE_HEAT,
     VTHERM_HVAC_MODE_OFF,
 )
+
+#: Select states that carry no options to read.
+UNUSABLE_SELECT_STATES = frozenset({"unavailable", "unknown"})
+
+
+@dataclass(frozen=True)
+class FanModeSource:
+    """The fan modes in force for one cycle and the entity that owns them.
+
+    ``source`` is the entity the options were read from and ``destination`` the
+    entity the chosen mode is written to. They name the same entity today; they
+    are carried apart so a later split stays a local change here.
+    """
+
+    options: tuple[str, ...]
+    source: str | None
+    destination: str | None
+
+
+def resolve_fan_mode_source(
+    select_entity_id: str | None,
+    select_state: str | None,
+    select_options: list[str] | tuple[str, ...] | None,
+    climate_entity_id: str | None,
+    climate_fan_modes: list[str] | tuple[str, ...] | None,
+) -> FanModeSource:
+    """Resolve which entity supplies the fan modes of this cycle.
+
+    A declared ``select`` entity wins only when it is usable: its state is
+    known and its option list is not empty. Otherwise the underlying climate
+    supplies the list. The destination always names the winning entity, even
+    when that entity offers no mode at all, so a caller can tell "no list"
+    apart from "nothing configured".
+    """
+    options = tuple(select_options or ())
+    if (
+        select_entity_id
+        and select_state is not None
+        and select_state not in UNUSABLE_SELECT_STATES
+        and options
+    ):
+        return FanModeSource(
+            options=options,
+            source=select_entity_id,
+            destination=select_entity_id,
+        )
+
+    return FanModeSource(
+        options=tuple(climate_fan_modes or ()),
+        source=climate_entity_id,
+        destination=climate_entity_id,
+    )
 
 
 def compile_exclusion_patterns(patterns: list[str]) -> list[re.Pattern[str]]:

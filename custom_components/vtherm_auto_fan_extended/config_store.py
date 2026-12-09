@@ -22,6 +22,7 @@ from homeassistant.const import UnitOfTemperature
 
 from .const import (
     CONF_EXCLUSION_PATTERNS,
+    CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
     DEFAULT_AUTO_FAN_ENABLED,
     DEFAULT_EXCLUSION_PATTERNS,
@@ -35,6 +36,7 @@ from .const import (
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
     FIELD_HYSTERESIS,
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
@@ -44,6 +46,7 @@ from .const import (
     HYSTERESIS_MIN,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
+    SELECT_DOMAIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -155,6 +158,19 @@ def _stored_patterns(entry: Any) -> list[str]:
     return list(entry.data.get(CONF_EXCLUSION_PATTERNS, DEFAULT_EXCLUSION_PATTERNS))
 
 
+def _stored_select_entity(entry: Any) -> str | None:
+    """Return the declared fan-mode select entity, or ``None``.
+
+    The setting is optional, so an entry that never declared one has no key at
+    all. ``None`` is the answer the manager resolves too: no select means the
+    underlying climate supplies the modes.
+    """
+    if entry is None:
+        return None
+    value = entry.data.get(CONF_FAN_MODE_SELECT_ENTITY)
+    return value if isinstance(value, str) and value else None
+
+
 def _enabled_value(bucket: dict[str, Any]) -> bool:
     """Return the enable switch value, or its creation default."""
     switch = bucket["switch"]
@@ -230,6 +246,7 @@ def resolve_effective(hass: Any, vtherm_uid: str) -> EffectiveConfig:
             float(value) if value is not None else None
         )
     values[FIELD_EXCLUSION_PATTERNS] = _stored_patterns(entry)
+    values[FIELD_FAN_MODE_SELECT_ENTITY] = _stored_select_entity(entry)
 
     return EffectiveConfig(
         thermostat=vtherm_uid,
@@ -302,6 +319,22 @@ def _check_min_delay(value: Any) -> str | None:
     return None
 
 
+def _check_select_entity(value: Any) -> str | None:
+    """Return the error code for a fan-mode select entity, or ``None``.
+
+    The setting is optional, so ``None`` clears it and is valid. Anything else
+    must name a ``select`` entity: the value is an entity id the manager will
+    read its options from, and a ``climate.*`` id would be read as a select that
+    never exists. The domain is checked by string prefix because the entity is
+    not required to exist yet when the setting is saved.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str) and value.startswith(f"{SELECT_DOMAIN}."):
+        return None
+    return ERR_INVALID_TYPE
+
+
 def validate_values(
     changes: dict[str, Any], effective: EffectiveConfig
 ) -> dict[str, str]:
@@ -338,6 +371,8 @@ def validate_values(
                 if isinstance(value, str) and value in effective.fan_modes
                 else ERR_OUT_OF_RANGE
             )
+        elif key == FIELD_FAN_MODE_SELECT_ENTITY:
+            error = _check_select_entity(value)
         else:
             error = (
                 None
@@ -410,23 +445,23 @@ async def apply_values(
     """Write a batch that :func:`validate_values` has already accepted.
 
     The order is deliberate. Entity values are written first because they cannot
-    fail once validated. The patterns go into the entry last, and merging
-    ``entry.data`` is what keeps the target: the entry data holds both the target
-    and the patterns, so a bare ``data={...}`` would drop the target and orphan
-    the settings.
+    fail once validated. The settings that live on the entry go in last and in a
+    single ``async_update_entry``: the entry data holds the target as well as the
+    settings, so a bare ``data={...}`` would drop the target and orphan the
+    configuration, and two separate writes would reload the integration twice for
+    one save.
 
-    A pattern change reloads the integration, which reconciles the threshold
+    Clearing the select removes its key rather than storing ``None``. The
+    setting is optional, and an entry that never declared a select must look the
+    same as one whose select was just withdrawn.
+
+    An entry-data change reloads the integration, which reconciles the threshold
     entities and re-evaluates everything, so the manager is not refreshed a
-    second time here. When the patterns did not change no reload happens, and the
+    second time here. When no entry data changed no reload happens, and the
     manager is refreshed exactly once for the whole batch — not once per field.
     """
     entry = target_entry(hass, thermostat)
     bucket = entity_bucket(hass, thermostat)
-    patterns_changed = (
-        entry is not None
-        and FIELD_EXCLUSION_PATTERNS in changes
-        and list(changes[FIELD_EXCLUSION_PATTERNS]) != _stored_patterns(entry)
-    )
 
     for key, value in changes.items():
         fan_mode = _threshold_fan_mode(key)
@@ -441,17 +476,46 @@ async def apply_values(
         elif key == FIELD_MIN_DELAY:
             _publish(bucket.get("min_delay"), "_attr_native_value", int(value))
 
-    if patterns_changed:
-        hass.config_entries.async_update_entry(
-            entry,
-            data={
-                **entry.data,
-                CONF_EXCLUSION_PATTERNS: list(changes[FIELD_EXCLUSION_PATTERNS]),
-            },
-        )
+    data = _merged_entry_data(entry, changes)
+
+    if data is not None:
+        hass.config_entries.async_update_entry(entry, data=data)
     else:
         manager = get_manager(hass, thermostat)
         if manager is not None:
             await manager.on_config_changed()
 
     return resolve_effective(hass, thermostat)
+
+
+def _merged_entry_data(entry: Any, changes: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the entry data a batch asks for, or ``None`` when nothing changed.
+
+    ``None`` is the answer for a batch that touches no stored setting, and it is
+    also the answer for one that sets every stored setting to what it already
+    is: reloading the integration for a no-op save would restart the thermostat
+    for nothing.
+    """
+    if entry is None:
+        return None
+
+    data = dict(entry.data)
+    changed = False
+
+    if FIELD_EXCLUSION_PATTERNS in changes:
+        patterns = list(changes[FIELD_EXCLUSION_PATTERNS])
+        if patterns != _stored_patterns(entry):
+            data[CONF_EXCLUSION_PATTERNS] = patterns
+            changed = True
+
+    if FIELD_FAN_MODE_SELECT_ENTITY in changes:
+        submitted = changes[FIELD_FAN_MODE_SELECT_ENTITY]
+        if _stored_select_entity(entry) != submitted:
+            if submitted is None:
+                data.pop(CONF_FAN_MODE_SELECT_ENTITY, None)
+            else:
+                data[CONF_FAN_MODE_SELECT_ENTITY] = submitted
+            changed = True
+
+    return data if changed else None
+

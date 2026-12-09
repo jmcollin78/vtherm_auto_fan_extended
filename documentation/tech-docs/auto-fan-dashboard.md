@@ -25,7 +25,7 @@ L'intégration expose trois choses au tableau de bord :
 | --- | --- | --- |
 | Section d'attribut `auto_fan` | Ce que l'auto-fan a décidé, publié sur le thermostat | Python → tableau de bord |
 | Widget `auto_fan.widget.overview` | Vue en lecture seule de cette section | Aucune écriture |
-| Carte `auto_fan.config.auto_fan` | Édition des seuils, du mode de repos, de l'activation et des exclusions | Tableau de bord → Python, via WebSocket |
+| Carte `auto_fan.config.auto_fan` | Édition des seuils, du mode de repos, de l'activation, de l'entité `select` des modes et des exclusions | Tableau de bord → Python, via WebSocket |
 
 Le bundle JavaScript est **livré compilé** avec l'intégration, dans
 `custom_components/vtherm_auto_fan_extended/www/vtherm-auto-fan-extended.js`.
@@ -113,11 +113,11 @@ def bundle_url(version: str) -> str:
 ```
 
 La version vient de `manifest.json` (`manifest_version()` lit la clé
-`version`, avec `"0"` en repli). Avec la version courante `1.1.0`, l'URL
-déclarée est donc :
+`version`, avec `"0"` en repli). Avec la version courante `1.2.0-beta1`,
+l'URL déclarée est donc :
 
 ```
-/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=1.1.0
+/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=1.2.0-beta1
 ```
 
 Le paramètre `?v=` sert uniquement à casser le cache du navigateur : une
@@ -223,7 +223,7 @@ l'auto-fan n'affiche ni widget ni carte.
 ATTR_AUTO_FAN_SECTION = "auto_fan"
 ```
 
-La section contient toujours les douze mêmes clés, même avant la première
+La section contient toujours les quatorze mêmes clés, même avant la première
 évaluation — un consommateur peut donc distinguer « valeur inconnue » (`None`)
 de « clé absente » :
 
@@ -237,6 +237,8 @@ de « clé absente » :
 | `sent_fan_mode` | `str \| None` | Le `fan_mode` effectivement envoyé au climate sous-jacent |
 | `rest_mode` | `str \| None` | Le mode de repos appliqué quand aucun seuil n'est atteint |
 | `thresholds` | `dict[str, float \| None]` | Un seuil par `fan_mode` disponible |
+| `fan_mode_source` | `str \| None` | L'entité qui a fourni la liste des `fan_mode` ; `None` avant la première résolution |
+| `fan_mode_destination` | `str \| None` | L'entité où le mode choisi part ; l'`entity_id` du thermostat avant la première résolution |
 | `effective_hysteresis` | `float` | L'hystérésis effectivement appliquée, dans l'unité du thermostat |
 | `effective_min_delay` | `int \| float` | Le délai minimum effectivement appliqué, en minutes |
 | `withheld_fan_mode` | `str \| None` | Le `fan_mode` que le délai retient, `None` si rien n'est retenu |
@@ -246,6 +248,17 @@ de « clé absente » :
 un `fan_mode` dont l'entité `number` n'existe pas encore : la valeur est alors
 `None`. `None` signifie « inconnu » et n'active **jamais** le mode ; `0`
 signifie « inactif » et est une valeur parfaitement valide.
+
+`fan_mode_source` et `fan_mode_destination` désignent les deux bouts du même
+flux : l'entité d'où la liste est lue et celle où le mode choisi part. Ils
+nomment donc **la même entité** aujourd'hui — le `select` déclaré quand il est
+utilisable, le climate sous-jacent sinon — mais ils sont publiés séparément pour
+qu'un futur découplage reste un changement local. Leur seule différence
+observable est leur valeur avant la première résolution : `fan_mode_source` vaut
+`None` (rien n'a encore été lu) tandis que `fan_mode_destination` vaut déjà
+l'`entity_id` du thermostat, la cible d'écriture par défaut. Un
+`fan_mode_source` à `None` veut donc dire « pas encore évalué », jamais « aucune
+source ».
 
 `effective_hysteresis` et `effective_min_delay` sont des **valeurs**, pas des
 indicateurs : `0` veut dire « réglage neutralisé » et s'affiche comme `0`. Les
@@ -453,7 +466,7 @@ surface manque.
 ### 5.4 Les champs
 
 La carte ne code aucune borne : elle reçoit la description de chaque champ
-(`key`, `kind`, `min`, `max`, `step`, `unit`, `options`) du message
+(`key`, `kind`, `min`, `max`, `step`, `unit`, `options`, `domains`) du message
 `config/get` et la traduit en définition de champ. Une borne changée en Python
 atteint donc la carte **sans reconstruire le bundle**. Une seule borne dépend de
 l'unité du thermostat, et elle est calculée côté Python par
@@ -468,14 +481,23 @@ Le regroupement en trois sections est fait côté carte :
 | --- | --- | --- |
 | `config.group.control` | `enabled`, `rest_mode` | En premier |
 | `config.group.thresholds` | Un champ par `threshold.<fan_mode>` | Après les entités |
-| `config.group.general` | `exclusion_patterns`, `hysteresis`, `min_delay` | En dernier |
+| `config.group.general` | `fan_mode_select_entity`, `exclusion_patterns`, `hysteresis`, `min_delay` | En dernier |
 
-Les deux nouveaux réglages tombent dans « Settings » sans que `ui/src/keys.ts`
-ait à les y placer : ils ne figurent ni dans `CONTROL_KEYS` ni dans `FIELD_RANKS`,
-donc `groupOf()` les rend au groupe général avec le rang `0`, comme
-`exclusion_patterns`. Comme ce dernier, ce ne sont pas des entités mais des
-valeurs stockées par l'intégration : la carte les dessine donc après les
-entités, avec les seuils entre les deux.
+Aucun des quatre n'a besoin d'être déclaré dans `ui/src/keys.ts` : ni dans
+`CONTROL_KEYS`, ni dans `FIELD_RANKS`, si bien que `groupOf()` les rend au groupe
+général avec le rang `0`. Le groupe général ne rassemble donc pas des valeurs par
+leur nature mais par ce qu'elles **sont** : la configuration stockée par
+l'intégration, dans l'entrée, par opposition aux entités qui pilotent le
+thermostat. Il contient une référence d'entité — le `select` — et trois réglages,
+sans que la carte ait à distinguer les deux : elle les dessine dans l'ordre
+servi, avec les seuils entre les deux autres groupes.
+
+L'ordre **à l'intérieur** de ce groupe vient du seul ordre servi, puisque les
+quatre clés portent le même rang `0` : `Array.prototype.sort` étant stable
+depuis ES2019, `fan_mode_select_entity` reste devant `exclusion_patterns`,
+`hysteresis` et `min_delay`. Aucune entrée de `FIELD_RANKS` n'est donc
+nécessaire, et le test le vérifie sur la charge réellement servie plutôt que sur
+une constante recopiée.
 
 Les bornes servies, selon l'unité du thermostat :
 
@@ -503,6 +525,12 @@ deux entités qui disent si la fonction tourne, les seuils règlent chaque
 options de configuration, mais des entités. Ils ouvrent la carte, puisque rien
 de ce qui suit n'a d'effet tant que l'interrupteur est éteint.
 
+L'entité `select` est l'exception qui confirme la règle : c'est bien une entité,
+mais elle ne pilote rien. Elle dit seulement **d'où** vient la liste des modes,
+ce que l'intégration stocke dans l'entrée comme les trois scalaires. Sa place est
+donc dans « Settings », et son libellé dit ce qu'elle est — « Entité select des
+modes de ventilation » — et non ce qu'elle fait.
+
 L'ordre **ne suit pas** celui du transport. L'intégration écrit `rest_mode`
 avant `enabled`, mais la carte dessine l'interrupteur en premier : c'est le
 contrôle que l'utilisateur cherche d'abord, celui qui décide si le reste de la
@@ -515,17 +543,69 @@ champ à pas de 1. C'est le cas du délai minimum, dont le pas vaut `1` : sa
 valeur est donc toujours un entier. L'hystérésis a un pas de `0.1` et garde sa
 décimale.
 
-### 5.5 Les textes
+### 5.5 Le champ d'entité `select`
+
+Le réglage `fan_mode_select_entity` est le seul champ de la carte qui ne soit ni
+un nombre, ni un booléen, ni une liste de textes : c'est un **sélecteur
+d'entité**. Python le sert avec son `kind` et le domaine autorisé :
+
+```python
+{"key": "fan_mode_select_entity", "kind": "entity", "domains": ["select"]}
+```
+
+La carte ne code pas ce domaine. Elle reçoit `domains` et le transmet au
+sélecteur, si bien qu'un seul endroit — `_select_entity_field` dans
+`websocket_api.py` — décide de ce que le formulaire natif et la carte
+acceptent. Le champ est donc restreint aux entités `select` des deux côtés à la
+fois, sans duplication : la carte ne peut pas proposer un `climate`, et la valeur
+enregistrée ne peut pas en être un non plus.
+
+`domains` est facultatif dans le contrat de la carte : un champ `entity` servi
+sans domaine donne un sélecteur qui accepte **toute** entité. C'est le
+comportement du SDK, et le test le vérifie, parce qu'un futur champ d'entité
+libre n'aura pas à changer la carte.
+
+Le champ est **facultatif**. Vidé, il est envoyé en `null` : la carte traduit
+`undefined` en `null` pour que la clé reste dans le lot, puis `apply_values`
+retire la clé de l'entrée au lieu d'y stocker `null`. Une entrée sans `select`
+est donc indiscernable d'une entrée dont le `select` vient d'être retiré, et
+c'est ce qui remet l'auto-fan sur la liste de modes du `climate`.
+
+Le marqueur `required` du sélecteur est lié explicitement à `false` dans
+`_renderField`, et pas laissé à son défaut. `ha-selector` déclare `required =
+true`, et chaque `ha-selector-<type>` reprend ce défaut : un champ non lié
+s'affiche donc avec une astérisque, et le sélecteur d'entité masque en plus sa
+croix d'effacement tant qu'il est marqué obligatoire. Sans cette liaison, un
+`select` déjà enregistré n'aurait plus aucun moyen d'être retiré de la carte, ce
+qui contredirait le caractère facultatif du champ. Aucun champ de cette carte
+n'est obligatoire : une valeur refusée est signalée par l'enregistrement, pas
+par le contrôle.
+
+Comme le SDK de test laisse `required` à `false`, un test qui se contente de
+lire la propriété passerait même sans la liaison. Le test de la carte définit
+donc lui-même `ha-selector` avec le défaut réel de Home Assistant avant
+`defineHaControlMocks()`, qui laisse en place un composant déjà défini : le
+défaut devient ainsi observable, et retirer la liaison fait tomber les deux
+tests.
+
+Il n'y a **aucune** validation d'existence côté carte : ni liste d'options à
+vérifier, ni entité à retrouver. Un `select` créé après coup, ou momentanément
+indisponible, reste une valeur acceptable — l'intégration retombe alors sur le
+`climate`, et la carte n'a pas à en savoir davantage.
+
+### 5.6 Les textes
 
 Tous les libellés passent par le catalogue de traductions du bundle
 (`ui/src/translations.ts`), en anglais et en français. Les codes d'erreur sont
 traduits via `error.<code>`, avec repli sur `error.unknown` pour un code
 inconnu. Aucun texte n'est donc à traduire côté tableau de bord.
 
-Les deux nouveaux champs n'ont demandé **aucun** texte dans la carte : leur
+Les trois nouveaux champs n'ont demandé **aucun** texte dans la carte : leur
 libellé vient de `translateOr(\`config.field.${field.key}\`, ...)`, donc des clés
-`config.field.hysteresis` et `config.field.min_delay` ajoutées au catalogue. Un
-champ ajouté plus tard suit le même chemin sans toucher à `config-card.ts`.
+`config.field.fan_mode_select_entity`, `config.field.hysteresis` et
+`config.field.min_delay` ajoutées au catalogue, en anglais (« Fan-mode select
+entity ») et en français. Un champ ajouté plus tard suit le même chemin sans
+toucher à `config-card.ts`.
 
 ---
 
@@ -548,13 +628,19 @@ habituels de Home Assistant sur les entités.
 
 ---
 
-## 7. Effet d'un changement de motifs d'exclusion
+## 7. Effet d'un changement stocké dans l'entrée
 
-C'est le seul enregistrement qui ne se contente pas de mettre à jour une entité.
+C'est le seul type d'enregistrement qui ne se contente pas de mettre à jour une
+entité.
 
-Les motifs d'exclusion décident **quels seuils existent** : un `fan_mode` exclu
-n'a pas d'entité `number`. Modifier les motifs change donc la liste des entités,
-ce qui ne peut pas se faire à chaud par une simple écriture d'attribut.
+Deux réglages vivent dans les données de l'entrée et non sur une entité :
+`exclusion_patterns` et `fan_mode_select_entity`. Les motifs décident **quels
+seuils existent** : un `fan_mode` exclu n'a pas d'entité `number`. Modifier les
+motifs change donc la liste des entités, ce qui ne peut pas se faire à chaud par
+une simple écriture d'attribut. Le `select` n'a pas cet effet, mais il change ce
+que l'auto-fan lit à chaque cycle : il passe par le même chemin parce qu'il est
+stocké au même endroit, et parce qu'une écriture d'entrée est de toute façon
+suivie d'un rechargement.
 
 Déroulé exact, dans `config_store.apply_values` :
 
@@ -562,22 +648,20 @@ Déroulé exact, dans `config_store.apply_values` :
    lot reçu : un `threshold.<mode>` va sur l'entité `number` correspondante,
    `rest_mode` sur le `select`, `enabled` sur le `switch`. Une entité absente
    n'est pas une erreur : le motif qui l'a retirée peut être dans le même lot ;
-2. si `exclusion_patterns` figure dans le lot **et** diffère des motifs stockés,
-   l'entrée est mise à jour :
+2. si le lot touche `exclusion_patterns` ou `fan_mode_select_entity` **et** que
+   la valeur diffère de celle stockée, l'entrée est mise à jour en **une seule**
+   écriture, dont le contenu est calculé par `_merged_entry_data` :
 
    ```python
-   hass.config_entries.async_update_entry(
-       entry,
-       data={
-           **entry.data,
-           CONF_EXCLUSION_PATTERNS: list(changes[FIELD_EXCLUSION_PATTERNS]),
-       },
-   )
+   hass.config_entries.async_update_entry(entry, data=data)
    ```
 
-   Le `**entry.data` n'est pas décoratif : les données de l'entrée portent à la
-   fois la cible (`target_vtherm_unique_id`) et les motifs. Un `data={...}` nu
-   supprimerait la cible et orphelinerait la configuration.
+   Le `**entry.data` du dictionnaire calculé n'est pas décoratif : les données de
+   l'entrée portent à la fois la cible (`target_vtherm_unique_id`) et les deux
+   réglages. Un `data={...}` nu supprimerait la cible et orphelinerait la
+   configuration. Les deux réglages sont fusionnés dans **le même**
+   `async_update_entry` : deux écritures rechargeraient deux fois pour un seul
+   enregistrement ;
 
 3. la mise à jour déclenche le listener `_async_update_options`, qui fait
    `hass.config_entries.async_reload(entry.entry_id)` ;
@@ -592,8 +676,14 @@ Conséquences visibles pour l'utilisateur :
 - le thermostat est brièvement indisponible le temps du rechargement ;
 - `apply_values` **ne rafraîchit pas** le manager une seconde fois dans ce cas :
   le rechargement s'en charge, et un second rafraîchissement serait redondant ;
-- si les motifs sont inchangés, **aucun** rechargement n'a lieu ; le manager est
-  alors rafraîchi une seule fois pour tout le lot, pas une fois par champ.
+- si aucun des deux réglages n'a changé, **aucun** rechargement n'a lieu :
+  `_merged_entry_data` rend `None`, et le manager est alors rafraîchi une seule
+  fois pour tout le lot, pas une fois par champ. C'est vrai en particulier d'un
+  enregistrement qui renvoie le `select` déjà stocké, ou qui le renvoie vide
+  alors qu'aucun n'était déclaré ;
+- retirer le `select` **supprime la clé** au lieu d'y écrire `null`. Le transport
+  envoie `null` pour dire « retire-le » ; l'entrée, elle, ne doit pas garder la
+  trace d'un `select` qui n'existe plus.
 
 ### 7.1 Refus d'un seuil rendu orphelin par le lot
 
@@ -602,7 +692,7 @@ Un lot qui, simultanément, exclut un `fan_mode` et fournit un seuil pour ce
 contrôle, la valeur serait écrite dans une entité que le même enregistrement
 supprime juste après.
 
-### 7.2 Bornes des deux nouveaux réglages
+### 7.2 Bornes de l'hystérésis et du délai minimum
 
 Les deux réglages sont validés côté Python, par `_check_hysteresis` et
 `_check_min_delay`, avec les mêmes règles que les seuils : un `bool` est refusé

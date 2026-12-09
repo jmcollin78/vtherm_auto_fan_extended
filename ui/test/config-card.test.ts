@@ -26,12 +26,15 @@ import type { ConfigPayload, FieldPayload } from "../src/config-api.js";
 import {
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
     FIELD_HYSTERESIS,
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
+    KIND_ENTITY,
     THRESHOLD_PREFIX,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    rankOf,
 } from "../src/keys.js";
 import { translations } from "../src/translations.js";
 
@@ -86,6 +89,7 @@ function freshValues(): Record<string, unknown> {
         [`${THRESHOLD_PREFIX}on_low`]: 0.5,
         [`${THRESHOLD_PREFIX}on_high`]: 1.2,
         [FIELD_EXCLUSION_PATTERNS]: [] as string[],
+        [FIELD_FAN_MODE_SELECT_ENTITY]: null,
         [FIELD_HYSTERESIS]: 0.4,
         [FIELD_MIN_DELAY]: 5,
     };
@@ -122,6 +126,11 @@ function fieldsOf(server: Server): FieldPayload[] {
     }
     fields.push({ key: FIELD_REST_MODE, kind: "select", options: [...FAN_MODES] });
     fields.push({ key: FIELD_ENABLED, kind: "boolean" });
+    fields.push({
+        key: FIELD_FAN_MODE_SELECT_ENTITY,
+        kind: KIND_ENTITY,
+        domains: ["select"],
+    });
     fields.push({ key: FIELD_EXCLUSION_PATTERNS, kind: "text_list" });
     fields.push({ key: FIELD_HYSTERESIS, kind: "number", ...HYSTERESIS_BOUNDS });
     fields.push({ key: FIELD_MIN_DELAY, kind: "number", ...MIN_DELAY_BOUNDS });
@@ -175,6 +184,13 @@ function validate(
             }
         } else if (key === FIELD_EXCLUSION_PATTERNS) {
             if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+                errors[key] = "invalid_type";
+            }
+        } else if (key === FIELD_FAN_MODE_SELECT_ENTITY) {
+            // `_check_select_entity` accepts `null` to clear, and otherwise only
+            // a `select.` entity id. The entity need not exist yet.
+            const isSelectId = typeof value === "string" && value.startsWith("select.");
+            if (value !== null && !isSelectId) {
                 errors[key] = "invalid_type";
             }
         } else if (key === FIELD_HYSTERESIS) {
@@ -265,6 +281,7 @@ interface Control extends HTMLElement {
     label?: string;
     value?: unknown;
     disabled?: boolean;
+    required?: boolean;
     selector?: unknown;
     change(value: unknown): void;
 }
@@ -342,7 +359,47 @@ function headingOfField(card: AutoFanConfigCard, label: string): string | undefi
 
 let server: Server;
 
+/**
+ * Define `ha-selector` with the default Home Assistant gives it.
+ *
+ * The SDK mock leaves `required` at `false`; the real `ha-selector` declares it
+ * `true`, and every `ha-selector-<type>` repeats that default. A card that
+ * never binds the flag would therefore mark every field as required on Home
+ * Assistant and still pass against the SDK mock, which is exactly the defect
+ * these tests guard. `defineHaControlMocks()` leaves a component that is
+ * already defined alone, so defining this one first is enough.
+ */
+function defineRealSelectorDefault(): void {
+    if (customElements.get("ha-selector") !== undefined) {
+        return;
+    }
+    customElements.define(
+        "ha-selector",
+        class extends HTMLElement {
+            hass: unknown = undefined;
+            selector: unknown = undefined;
+            value: unknown = undefined;
+            label: string | undefined = undefined;
+            disabled = false;
+            /** As `ha-selector` declares it: `true` unless the card binds it. */
+            required = true;
+
+            change(value: unknown): void {
+                this.value = value;
+                this.dispatchEvent(
+                    new CustomEvent("value-changed", {
+                        detail: { value },
+                        bubbles: true,
+                        composed: true,
+                    }),
+                );
+            }
+        },
+    );
+}
+
 beforeEach(() => {
+    defineRealSelectorDefault();
     defineHaControlMocks();
     server = { values: freshValues(), writes: 0, batches: [] };
     if (customElements.get(TAG) === undefined) {
@@ -553,6 +610,167 @@ describe("the sections of the card", () => {
         expect(selectorOf(card, thresholdLabel("off")).selector).toEqual({
             number: { min: THRESHOLD_MIN, max: THRESHOLD_MAX, step: 0.1, mode: "box", unit_of_measurement: UNIT },
         });
+    });
+});
+
+describe("the label of the new field", () => {
+    it("names the field instead of falling back to the card title", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // `labelOf` derives `config.field.<key>` and answers the card title when
+        // the catalog has no such entry, so a missing key draws a second
+        // "Auto fan" above the picker rather than an error.
+        const control = selectorOf(card, "Fan-mode select entity");
+        expect(control.label).not.toBe("Auto fan");
+        expect(headingOfField(card, "Fan-mode select entity")).toBe("Settings");
+    });
+
+    it("has the same label in French", async () => {
+        // The English catalog types the keys of `t`; `resolve` reads another
+        // catalog by name. A French key that is missing falls back to English,
+        // which `assertCompleteTranslations` above already refuses. This pins
+        // the wording the card actually draws in both languages.
+        const key = "config.field.fan_mode_select_entity";
+        expect(translations.t(key)).toBe("Fan-mode select entity");
+        expect(translations.resolve("fr", key)).toBe(
+            "Entité select des modes de ventilation",
+        );
+    });
+});
+
+describe("the select entity of the fan modes", () => {
+    it("submits a cleared picker as null, not as a dropped key", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_FAN_MODE_SELECT_ENTITY] = "select.fan_modes";
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        const picker = selectorOf(card, "Fan-mode select entity");
+        expect(picker.value).toBe("select.fan_modes");
+
+        // Emptying the picker is a value the integration must answer. `coerce`
+        // turns the `undefined` a control reports into `null`, which JSON keeps,
+        // so the batch carries the key instead of clearing nothing at all.
+        picker.change(undefined);
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toEqual([{ [FIELD_FAN_MODE_SELECT_ENTITY]: null }]);
+        expect(server.writes).toBe(1);
+        expect(server.values[FIELD_FAN_MODE_SELECT_ENTITY]).toBeNull();
+        expect(textOf(card)).toContain("The configuration was saved.");
+        expect(selectorOf(card, "Fan-mode select entity").value).toBeNull();
+    });
+
+    it("sends the picker only when it differs from the loaded value", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_FAN_MODE_SELECT_ENTITY] = "select.fan_modes";
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // A control that reports the value it already holds is not a change.
+        selectorOf(card, "Fan-mode select entity").change("select.fan_modes");
+        await settle(card);
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+
+        selectorOf(card, thresholdLabel("on_low")).change(0.8);
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toEqual([{ [`${THRESHOLD_PREFIX}on_low`]: 0.8 }]);
+    });
+
+    it("draws the picker above the exclusions, with no rank of its own", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The integration serves the picker before the patterns.
+        const served = payloadOf(server).fields.map((field) => field.key);
+        expect(served.indexOf(FIELD_FAN_MODE_SELECT_ENTITY)).toBeLessThan(
+            served.indexOf(FIELD_EXCLUSION_PATTERNS),
+        );
+        // Both are general settings ranked zero, so the tie keeps the served
+        // order: the position comes from the transport, not from `FIELD_RANKS`.
+        expect(rankOf(FIELD_FAN_MODE_SELECT_ENTITY)).toBe(
+            rankOf(FIELD_EXCLUSION_PATTERNS),
+        );
+
+        const drawn = controlsOf(card).map((control) => control.label);
+        expect(drawn.indexOf("Fan-mode select entity")).toBeLessThan(
+            drawn.indexOf("Exclusion patterns"),
+        );
+    });
+
+    it("draws the settings in the order the integration served them", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        const labels: Record<string, string> = {
+            [FIELD_FAN_MODE_SELECT_ENTITY]: "Fan-mode select entity",
+            [FIELD_EXCLUSION_PATTERNS]: "Exclusion patterns",
+            [FIELD_HYSTERESIS]: "Hysteresis",
+            [FIELD_MIN_DELAY]: "Minimum delay between changes (minutes)",
+        };
+        // `noUncheckedIndexedAccess` types an indexed lookup as possibly absent;
+        // the filter above already guarantees it.
+        const served = payloadOf(server)
+            .fields.map((field) => field.key)
+            .filter((key) => key in labels)
+            .map((key) => labels[key] ?? key);
+        const drawn = controlsOf(card)
+            .map((control) => control.label)
+            .filter((label): label is string => label !== undefined)
+            .filter((label) => Object.values(labels).includes(label));
+
+        // Every general setting ranks zero, so the stable sort reproduces the
+        // served order: the card reorders nothing of its own here.
+        expect(drawn).toEqual(served);
+    });
+});
+
+describe("the required marker", () => {
+    it("draws no field as required, whatever the integration serves", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // `ha-selector` defaults `required` to `true`, so an unbound property
+        // would mark every field. The card owns no required field: a value the
+        // integration refuses is answered by the save.
+        const controls = controlsOf(card);
+        expect(controls.length).toBeGreaterThan(0);
+        for (const control of controls) {
+            expect(control.required).toBe(false);
+        }
+    });
+
+    it("keeps the clear button of a stored value reachable", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_FAN_MODE_SELECT_ENTITY] = "select.fan_modes";
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // Home Assistant's picker hides its clear button while the field is
+        // required, which would leave a stored select entity with no way out of
+        // the card. A falsy `required` is what puts the button back.
+        const picker = selectorOf(card, "Fan-mode select entity");
+        expect(picker.value).toBe("select.fan_modes");
+        expect(picker.required).toBe(false);
+
+        // Clearing it is then an ordinary edit, saved as `null`.
+        picker.change(undefined);
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toEqual([{ [FIELD_FAN_MODE_SELECT_ENTITY]: null }]);
+        expect(server.values[FIELD_FAN_MODE_SELECT_ENTITY]).toBeNull();
     });
 });
 

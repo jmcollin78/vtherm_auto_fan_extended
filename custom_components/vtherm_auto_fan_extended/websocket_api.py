@@ -47,6 +47,7 @@ from .const import (
     DATA_WEBSOCKET_REGISTERED,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
     FIELD_HYSTERESIS,
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
@@ -56,12 +57,14 @@ from .const import (
     HYSTERESIS_MIN,
     HYSTERESIS_STEP,
     KIND_BOOLEAN,
+    KIND_ENTITY,
     KIND_NUMBER,
     KIND_SELECT,
     KIND_TEXT_LIST,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
     MIN_DELAY_STEP,
+    SELECT_DOMAIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     THRESHOLD_STEP,
@@ -117,6 +120,19 @@ def _min_delay_field() -> dict[str, Any]:
     }
 
 
+def _select_entity_field() -> dict[str, Any]:
+    """Describe the optional fan-mode select entity field.
+
+    The domain filter is served rather than baked into the card so the picker
+    and the native form restrict to the same domain from one source.
+    """
+    return {
+        "key": FIELD_FAN_MODE_SELECT_ENTITY,
+        "kind": KIND_ENTITY,
+        "domains": [SELECT_DOMAIN],
+    }
+
+
 def _fields_payload(effective: EffectiveConfig, unit: str | None) -> list[dict[str, Any]]:
     """Describe every editable field of the configuration.
 
@@ -138,6 +154,7 @@ def _fields_payload(effective: EffectiveConfig, unit: str | None) -> list[dict[s
         }
     )
     fields.append({"key": FIELD_ENABLED, "kind": KIND_BOOLEAN})
+    fields.append(_select_entity_field())
     fields.append({"key": FIELD_EXCLUSION_PATTERNS, "kind": KIND_TEXT_LIST})
     fields.append(_hysteresis_field(unit))
     fields.append(_min_delay_field())

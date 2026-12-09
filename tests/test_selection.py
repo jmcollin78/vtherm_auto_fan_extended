@@ -11,11 +11,13 @@ from custom_components.vtherm_auto_fan_extended.const import (
     VTHERM_HVAC_MODE_OFF,
 )
 from custom_components.vtherm_auto_fan_extended.selection import (
+    FanModeSource,
     compile_exclusion_patterns,
     compute_default_rest_mode,
     compute_default_thresholds,
     is_coherence_guard,
     is_participant,
+    resolve_fan_mode_source,
     select_fan_mode,
 )
 
@@ -469,3 +471,75 @@ def test_hysteresis_never_delays_a_rise(two_speed_thresholds) -> None:
                 if result == active:
                     continue
                 assert result == plain, (dtemp, active, hysteresis)
+
+
+# ---------------------------------------------------------------------------
+# resolve_fan_mode_source
+# ---------------------------------------------------------------------------
+SELECT = "select.airflow"
+CLIMATE = "climate.living_room"
+CLIMATE_MODES = ["off", "low", "high"]
+
+
+@pytest.mark.parametrize(
+    "select_state, select_options",
+    [
+        ("unavailable", ["quiet", "turbo"]),
+        ("unknown", ["quiet", "turbo"]),
+        ("quiet", []),
+        ("quiet", None),
+        (None, ["quiet", "turbo"]),
+    ],
+)
+def test_source_falls_back_to_the_climate(select_state, select_options) -> None:
+    """An unusable select never supplies the list; the climate does."""
+    resolved = resolve_fan_mode_source(
+        SELECT, select_state, select_options, CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=tuple(CLIMATE_MODES), source=CLIMATE, destination=CLIMATE
+    )
+
+
+def test_source_falls_back_when_no_select_is_declared() -> None:
+    """With no select declared the climate is the only candidate."""
+    resolved = resolve_fan_mode_source(
+        None, None, None, CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=tuple(CLIMATE_MODES), source=CLIMATE, destination=CLIMATE
+    )
+
+
+def test_source_prefers_a_usable_select() -> None:
+    """A declared, usable and non-empty select supplies modes and destination."""
+    resolved = resolve_fan_mode_source(
+        SELECT, "quiet", ["quiet", "turbo"], CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=("quiet", "turbo"), source=SELECT, destination=SELECT
+    )
+
+
+def test_source_names_the_climate_even_without_modes() -> None:
+    """A climate with no fan modes still names itself as source and destination.
+
+    An empty list and "nothing configured" must stay distinguishable, so the
+    destination survives an empty resolution.
+    """
+    resolved = resolve_fan_mode_source(None, None, None, CLIMATE, [])
+    assert resolved == FanModeSource(
+        options=(), source=CLIMATE, destination=CLIMATE
+    )
+
+
+def test_source_is_frozen_and_hashable() -> None:
+    """The resolution is a value: it cannot be mutated and compares by value."""
+    resolved = resolve_fan_mode_source(
+        SELECT, "quiet", ["quiet", "turbo"], CLIMATE, CLIMATE_MODES
+    )
+    with pytest.raises(AttributeError):
+        resolved.options = ()  # type: ignore[misc]
+    assert hash(resolved) == hash(
+        FanModeSource(("quiet", "turbo"), SELECT, SELECT)
+    )

@@ -11,7 +11,15 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from custom_components.vtherm_auto_fan_extended import manager as manager_module
-from custom_components.vtherm_auto_fan_extended.const import ATTR_AUTO_FAN_SECTION
+from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
+
+from custom_components.vtherm_auto_fan_extended.const import (
+    ATTR_AUTO_FAN_SECTION,
+    CONF_FAN_MODE_SELECT_ENTITY,
+    CONF_TARGET_VTHERM,
+    CONF_UNDERLYING_ENTITY_IDS,
+    DOMAIN,
+)
 from custom_components.vtherm_auto_fan_extended.manager import AutoFanFeatureManager
 from custom_components.vtherm_auto_fan_extended.registry import (
     ManagerBoundEntity,
@@ -40,13 +48,71 @@ class FakeConfig:
         self.units = FakeUnits(temperature_unit)
 
 
+class FakeServices:
+    """Minimal hass.services stub recording the service calls it receives."""
+
+    def __init__(self) -> None:
+        """Start with no recorded call."""
+        self.calls: list[tuple[str, str, dict]] = []
+        self.raises: Exception | None = None
+
+    async def async_call(self, domain, service, data, blocking=False) -> None:
+        """Record a service call, or raise the configured error."""
+        self.calls.append((domain, service, data))
+        if self.raises is not None:
+            raise self.raises
+
+
+class FakeState:
+    """Minimal state object for the select entities read by the manager."""
+
+    def __init__(self, state: str, options: list[str] | None = None) -> None:
+        """Store the state and its ``options`` attribute."""
+        self.state = state
+        self.attributes = {"options": options} if options is not None else {}
+
+
+class FakeStates:
+    """Minimal hass.states stub backed by a dict."""
+
+    def __init__(self, states: dict | None = None) -> None:
+        """Store the initial states."""
+        self._states = dict(states or {})
+
+    def get(self, entity_id: str):
+        """Return the state of one entity, if known."""
+        return self._states.get(entity_id)
+
+
+class FakeEntry:
+    """Minimal config entry stub."""
+
+    def __init__(self, data: dict) -> None:
+        """Store the entry data."""
+        self.data = data
+
+
+class FakeConfigEntries:
+    """Minimal hass.config_entries stub listing entries."""
+
+    def __init__(self, entries: list[FakeEntry]) -> None:
+        """Store the entries."""
+        self.entries = entries
+
+    def async_entries(self, domain: str) -> list[FakeEntry]:
+        """Return the entries, whatever the domain."""
+        return self.entries
+
+
 class FakeHass:
-    """Minimal hass stub used for data storage and config."""
+    """Minimal hass stub used for data storage, config, states and services."""
 
     def __init__(self, temperature_unit: str = "°C") -> None:
-        """Initialize an empty data mapping and a config."""
+        """Initialize an empty data mapping, a config and empty registries."""
         self.data: dict = {}
         self.config = FakeConfig(temperature_unit)
+        self.services = FakeServices()
+        self.states = FakeStates()
 
 
 class FakeNumber(ManagerBoundEntity):
@@ -104,6 +170,9 @@ class FakeRuntime:
         self.unique_id = "uid-1"
         self.entity_id = "climate.fake"
         self.underlying_fan_modes = fan_modes
+        # Mirrors BaseThermostat.entry_infos: a plain dict holding the VTherm
+        # entry data, where the underlying entities are listed.
+        self.entry_infos: dict = {}
         self.regulated_target_temperature = target
         self.target_temperature = target
         self.current_temperature = current
@@ -359,6 +428,8 @@ SECTION_KEYS = {
     "thresholds",
     "effective_hysteresis",
     "effective_min_delay",
+    "fan_mode_source",
+    "fan_mode_destination",
     "withheld_fan_mode",
     "withheld_remaining_seconds",
 }
@@ -1068,3 +1139,227 @@ async def test_a_non_zero_delay_does_change_that_sequence() -> None:
     # Five seconds apart is far inside a one minute delay, so almost every
     # change is held and the sequence collapses.
     assert runtime.sent_fan_modes != _baseline_sequence(NEUTRAL_GAPS)
+
+
+# ---------------------------------------------------------------------------
+# Declared fan-mode select entity (task group 3)
+# ---------------------------------------------------------------------------
+
+SELECT_ENTITY = "select.fake_fan_modes"
+CLIMATE_ENTITY = "climate.underlying"
+
+
+def _declare_select(
+    runtime: FakeRuntime,
+    entity_id: str = SELECT_ENTITY,
+    state: str = "low",
+    options: list[str] | None = None,
+    underlying: list[str] | None = None,
+    climate_entity_id: str = CLIMATE_ENTITY,
+) -> None:
+    """Declare a fan-mode select entity on the runtime's hass and entry."""
+    runtime.hass.config_entries = FakeConfigEntries(
+        [FakeEntry({CONF_TARGET_VTHERM: runtime.unique_id,
+                    CONF_FAN_MODE_SELECT_ENTITY: entity_id})]
+    )
+    runtime.hass.states = FakeStates(
+        {entity_id: FakeState(state, options if options is not None else ON_OFF_MODES)}
+    )
+    runtime.entry_infos = {
+        CONF_UNDERLYING_ENTITY_IDS: [climate_entity_id]
+        if underlying is None
+        else underlying
+    }
+
+
+def test_underlying_climate_entity_id_picks_the_climate() -> None:
+    """The climate entry of the underlying list wins over the others."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    runtime.entry_infos = {CONF_UNDERLYING_ENTITY_IDS: ["switch.s", CLIMATE_ENTITY]}
+
+    assert manager._underlying_climate_entity_id() == CLIMATE_ENTITY  # noqa: SLF001
+
+
+def test_underlying_climate_entity_id_falls_back_to_the_thermostat() -> None:
+    """Without a climate entry the thermostat's own entity id is used."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+
+    # No entry_infos key at all.
+    runtime.entry_infos = {}
+    assert manager._underlying_climate_entity_id() == runtime.entity_id  # noqa: SLF001
+
+    # Only non-climate underlyings.
+    runtime.entry_infos = {CONF_UNDERLYING_ENTITY_IDS: ["switch.s"]}
+    assert manager._underlying_climate_entity_id() == runtime.entity_id  # noqa: SLF001
+
+
+def test_fan_mode_source_degrades_without_a_reachable_entry() -> None:
+    """An unreachable config entry resolves nothing and raises nothing."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+
+    manager.post_init({})
+
+    assert manager._fan_mode_select_entity_id is None  # noqa: SLF001
+    assert manager._fan_mode_select_entity() is None  # noqa: SLF001
+    assert manager._fan_mode_options() == ON_OFF_MODES  # noqa: SLF001
+    assert manager._fan_mode_destination() == runtime.entity_id  # noqa: SLF001
+
+
+def test_fan_mode_source_degrades_to_the_climate_when_select_unavailable() -> None:
+    """An unavailable select entity hands the list back to the climate."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+    _declare_select(runtime, state="unavailable")
+
+    manager.ensure_entities()
+
+    assert manager._fan_mode_options() == ON_OFF_MODES  # noqa: SLF001
+    assert manager._fan_mode_destination() == CLIMATE_ENTITY  # noqa: SLF001
+    # The declared entity is still remembered, so the write branch can tell
+    # that the select is configured even while it is not in use.
+    assert manager._fan_mode_select_entity() == SELECT_ENTITY  # noqa: SLF001
+
+
+def test_fan_mode_select_entity_supplies_the_list_without_climate_modes() -> None:
+    """A declared, usable select makes a mode-less climate configurable."""
+    manager, runtime = _setup([], {}, "off", target=23.0, current=20.0)
+    _declare_select(runtime, state="low")
+
+    manager.ensure_entities()
+
+    assert manager._fan_mode_options() == ON_OFF_MODES  # noqa: SLF001
+    assert manager._fan_mode_destination() == SELECT_ENTITY  # noqa: SLF001
+    # Task 3.7: the widest ``is_configured`` follows from the resolved list.
+    assert manager.is_configured is True
+
+
+async def test_evaluate_writes_to_the_declared_select() -> None:
+    """The selected mode is applied with ``select.select_option``."""
+    manager, runtime = _setup([], ON_OFF_THRESHOLDS, "off",
+                              target=23.0, current=20.0)
+    _declare_select(runtime, state="low")
+    manager.ensure_entities()
+
+    changed = await manager._evaluate()  # noqa: SLF001
+
+    assert changed is True
+    assert runtime.sent_fan_modes == []
+    assert runtime.hass.services.calls == [
+        (
+            "select",
+            "select_option",
+            {"entity_id": SELECT_ENTITY, "option": "on_high"},
+        )
+    ]
+
+
+def _translation_backed_service_not_found() -> ServiceNotFound:
+    """Return a ``ServiceNotFound`` whose ``str()`` works without a hass.
+
+    ``ServiceNotFound`` is built from a translation key, so ``__str__`` would
+    reach for Home Assistant's translation helper and needs a live instance.
+    Setting ``_message`` short-circuits that, keeping the real exception type
+    (the ``except`` arm under test) without the logging side effect.
+    """
+    error = ServiceNotFound("select", "select_option")
+    error._message = "Service select.select_option not found"  # noqa: SLF001
+    return error
+
+
+@pytest.mark.parametrize("error", [_translation_backed_service_not_found(),
+                                   HomeAssistantError("boom")])
+async def test_evaluate_survives_a_failing_select_call(
+    error, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing select call is logged, not recorded and does not raise."""
+    events: list[str] = []
+
+    def recorder(*args: object) -> None:
+        """Record the event log message."""
+        events.append(str(args[-1]))
+
+    monkeypatch.setattr(manager_module, "write_event_log", recorder)
+    manager, runtime = _setup([], ON_OFF_THRESHOLDS, "off",
+                              target=23.0, current=20.0)
+    _declare_select(runtime, state="low")
+    manager.ensure_entities()
+    runtime.hass.services.raises = error
+
+    changed = await manager._evaluate()  # noqa: SLF001
+
+    assert changed is False
+    assert manager._last_sent_fan_mode is None  # noqa: SLF001
+    assert manager._last_sent_pair is None  # noqa: SLF001
+    # The attempt is stamped so the minimum-delay gate bounds the retry rate.
+    assert manager._last_change_at is not None  # noqa: SLF001
+    # A refused command is not reported as an applied one.
+    assert events == []
+
+
+async def test_evaluate_skips_an_unchanged_pair() -> None:
+    """An unchanged (mode, destination) pair is not written twice."""
+    manager, runtime = _setup([], ON_OFF_THRESHOLDS, "off",
+                              target=23.0, current=20.0)
+    _declare_select(runtime, state="low")
+    manager.ensure_entities()
+
+    assert await manager._evaluate() is True  # noqa: SLF001
+    assert await manager._evaluate() is False  # noqa: SLF001
+    assert len(runtime.hass.services.calls) == 1
+
+
+async def test_a_source_switch_rewrites_the_same_mode() -> None:
+    """The pair, not the mode alone, decides whether a write is due."""
+    manager, runtime = _setup(ON_OFF_MODES, ON_OFF_THRESHOLDS, "off",
+                              target=23.0, current=20.0, min_delay=0)
+    assert await manager._evaluate() is True  # noqa: SLF001
+    assert runtime.sent_fan_modes == ["on_high"]
+
+    # The select now supplies the very same mode list: the mode string does
+    # not change but the destination does.
+    _declare_select(runtime, state="on_high")
+    manager.ensure_entities()
+
+    assert await manager._evaluate() is True  # noqa: SLF001
+    assert runtime.hass.services.calls == [
+        (
+            "select",
+            "select_option",
+            {"entity_id": SELECT_ENTITY, "option": "on_high"},
+        )
+    ]
+
+
+def test_section_declares_the_source_and_destination_before_resolution() -> None:
+    """Both keys are present before the first resolution.
+
+    Only the source is unknown at that point; the destination already names
+    the thermostat, the entity the mode would be written to by default.
+    """
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=23.0, current=20.0
+    )
+
+    section = manager._section()  # noqa: SLF001
+
+    assert section["fan_mode_source"] is None
+    assert section["fan_mode_destination"] == runtime.entity_id
+
+
+def test_section_reports_the_resolved_source_and_destination() -> None:
+    """After a resolution the section names the entity that supplied the list."""
+    manager, runtime = _setup([], {}, "off", target=23.0, current=20.0)
+    _declare_select(runtime, state="low")
+
+    manager.ensure_entities()
+
+    section = manager._section()  # noqa: SLF001
+    assert section["fan_mode_source"] == SELECT_ENTITY
+    assert section["fan_mode_destination"] == SELECT_ENTITY

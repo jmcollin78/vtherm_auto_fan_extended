@@ -21,7 +21,7 @@ L'objectif secondaire est de **définir un mécanisme générique de "Feature Ma
 
 | Phase | Dépôt | État | Détail |
 | ----- | ----- | ---- | ------ |
-| Phase 1 — Contrat/API | `vtherm_api` | ✅ **Fait** (v `0.4.0`) | `InterfaceFeatureManagerFactory` (`name`, `supports(thermostat)`, `create(thermostat)`), registre (`register/unregister/get/list_feature_managers`, `get_feature_manager_factories`), `InterfaceThermostatRuntime` étendu (temp régulée/cible/courante, `vtherm_hvac_mode`, `underlying_fan_modes`, `async_set_underlying_fan_mode`, …). |
+| Phase 1 — Contrat/API | `vtherm_api` | ✅ **Fait** (v `0.4.0`) | `InterfaceFeatureManagerFactory` (`name`, `supports(thermostat)`, `create(thermostat)`), registre (`register/unregister/get/list_feature_managers`, `get_feature_manager_factories`), `InterfaceThermostatRuntime` étendu (temp régulée/cible/courante, `vtherm_hvac_mode`, `underlying_fan_modes`, `async_set_underlying_fan_mode`, …). Ces deux accès fan restent le **défaut** : une entité `select` déclarée dans le plugin peut fournir la liste et recevoir les écritures à leur place (§0.6). |
 | Phase 2 — Cœur | `versatile_thermostat` | 🟡 **Partiel** | Chargement des managers externes en place (`_load_external_feature_managers`, `_external_manager_names`, retry au startup). **Reste** : refresh par cycle des managers externes + service de compat `set_auto_fan_mode`. Voir §0.4. |
 | Phase 3 — Plugin (parité legacy) | `vtherm_auto_fan_extended` | ✅ **Fait & validé (tests réels)** | Logique métier legacy portée. Refresh par cycle branché sur `refresh_state` (cœur), hook autonome retiré, self-heal du mapping ajouté, logs debug ajoutés. Tests exécutés en local (12 passed). Voir §0.5. |
 | Phase 4 — Plugin (nouvelle fonction par seuils) | `vtherm_auto_fan_extended` | � **Step 1 fait & validé (49 tests)** | Pivot vers l'approche **seuil par `fan_mode`** (entités `number`/`select`/`switch`/`sensor`) livré. `sensor` `fan_mode` courant, exclusion regex éditable (pas de `number` pour les exclus), reconfigure. Le mapping figé et le service legacy sont retirés. Steps 2/3 restants. Spec : [`specifications-fr.md`](./specifications-fr.md). Voir §0.6. |
@@ -70,8 +70,9 @@ Référence : [`specifications-fr.md`](./specifications-fr.md). Le mapping figé
 - ✅ **Algorithme de sélection** (`selection.py`) : plus grand seuil `> 0` et `≤ |écart|`, sinon repos ; garde-fou cohérence chaud/froid/off ; envoi seulement si changement. Défauts de seuils/repos calculés à la création (idempotent).
 - ✅ **Exclusion des `fan_modes`** : liste de motifs regex éditable (`DEFAULT_EXCLUSION_PATTERNS`, `re.fullmatch` insensible à la casse). Les `fan_modes` exclus **ne reçoivent pas** d'entité `number` (réconciliation à chaque `ensure_entities()` : création des manquants, suppression des obsolètes). L'utilisateur peut mettre à `0` un seuil créé pour le neutraliser.
 - ✅ `number` : `RestoreNumber`, `EntityCategory.CONFIG`, `min=0`, `step=0.1`, `max=10`, unité `°C`/`°F` selon `hass.config.units`. Convention **seuil `0` = « ne participe pas »**. `select`/`switch` : `RestoreEntity`. `sensor` : `RestoreSensor`, sans `entity_category` (visible dans les « Capteurs »), conserve sa dernière valeur quand l'auto-fan est désactivé.
-- ✅ `write_event_log` conservé sur chaque changement de `fan_mode` (avec l'écart).
-- ✅ Config flow (choix du VTherm cible + liste de motifs d'exclusion éditable) ; étape `reconfigure` pour éditer les motifs ; validation regex (`invalid_regex`). Constantes/service/traductions legacy (`none/low/medium/high/turbo`) retirés.
+- ✅ `write_event_log` conservé sur chaque changement de `fan_mode` (avec l'écart), désormais émis **après** la commande et nommant l'entité pilotée ; une commande refusée n'écrit aucun événement.
+- ✅ **Entité `select` facultative des `fan_modes`** (`fan_mode_select_entity`, 1.2.0-beta1) : quand elle est déclarée et exploitable, ses `options` **remplacent** la liste des `fan_modes` du `climate` sous-jacent et les écritures lui sont adressées (`select.select_option`). Résolution pure dans `selection.py` (`resolve_fan_mode_source` → `FanModeSource(options, source, destination)`), cachée dans le manager (`_refresh_fan_mode_source()` appelé par `ensure_entities()`). Repli silencieux sur le `climate` si l'entité est `unavailable`/`unknown` ou sans `options`. Éligibilité élargie : `supports()` et `is_configured` acceptent « liste effective non vide », quelle qu'en soit la source. Deux nouvelles clés d'attributs : `fan_mode_source` et `fan_mode_destination`.
+- ✅ Config flow (choix du VTherm cible, **entité `select` des `fan_modes` facultative**, puis liste de motifs d'exclusion éditable — dans cet ordre) ; étape `reconfigure` pour éditer les motifs ; validation regex (`invalid_regex`) et validation du domaine `select` (`invalid_type`). Constantes/service/traductions legacy (`none/low/medium/high/turbo`) retirés.
 - ✅ Tests unitaires (`test_selection.py`, `test_auto_fan_mode.py`, `test_entities.py`).
 - Steps 2 et 3 (anti-oscillation ; forçage temporaire par service, profils chaud/froid, mode « sleep ») : voir la spec, hors périmètre immédiat.
 
@@ -194,6 +195,8 @@ Auto-fan a besoin d'accéder au sous-jacent. Ajouter (a minima) :
 - Accès aux `fan_modes` du/des climate(s) sous-jacent(s).
 - Une méthode d'envoi d'un `fan_mode` au sous-jacent (`async_set_underlying_fan_mode(fan_mode)` ou équivalent), pour réutiliser la logique de délai existante d'`underlyings.set_fan_mode` (issue #1458).
 
+> Depuis 1.2.0-beta1, ce couple « liste + envoi » n'est plus l'unique chemin : si le plugin détecte qu'une entité `select` a été déclarée par l'utilisateur pour ce thermostat, la liste des modes vient de ses `options` et l'envoi passe par `select.select_option`. Le contrat `vtherm_api` reste inchangé — c'est au plugin de router, le cœur n'a pas à le savoir.
+
 > Point à trancher : exposer directement les underlyings (plus générique, utile pour de futurs managers) **ou** n'exposer que les 2-3 accès dont auto-fan a besoin (plus fermé, plus sûr). Recommandation : exposer un accès minimal et typé au fan (modes + envoi), plus l'éventuel besoin générique dans une itération ultérieure.
 
 ### 4.4 Confirmation du contrat `InterfaceFeatureManager`
@@ -232,6 +235,8 @@ Le contrat existe déjà (`post_init`, `start_listening`, `stop_listening`, `ref
 ### 5.3 Compatibilité recorder / attributs
 Auto-fan exposait `auto_fan_mode`, `current_auto_fan_mode`, `auto_activated_fan_mode`, `auto_deactivated_fan_mode`. Désormais ces attributs sont fournis par le **manager du plugin**, regroupés sous une **section top-level dédiée** (cf. règle recorder : seuls les clés top-level sont filtrables). Déclarer cette section dans `unrecorded_attributes` du manager si besoin.
 
+La section (`auto_fan`) expose aujourd'hui : `enabled`, `current_temperature`, `target_temperature`, `current_gap`, `selected_fan_mode`, `sent_fan_mode`, `rest_mode`, `thresholds`, `fan_mode_source`, `fan_mode_destination`, `effective_hysteresis`, `effective_min_delay`, `withheld_fan_mode`, `withheld_remaining_seconds`. Les deux clés ajoutées en 1.2.0-beta1 sont déclarées **inconditionnellement** : `fan_mode_source` vaut `None` tant que la résolution n'a pas eu lieu, tandis que `fan_mode_destination` désigne déjà le `climate` sous-jacent (la cible d'écriture par défaut) et ne change que si une entité `select` exploitable fournit la liste.
+
 ---
 
 ## 6. Phase 3 — Nouveau plugin `vtherm_auto_fan`
@@ -259,6 +264,13 @@ Comportement du manager :
 - Service `set_auto_fan_mode` : re-mappe et met à jour les attributs.
 - `restore_state` : restaure le niveau courant.
 
+> **Depuis le Step 1, la cible d'écriture est routée (1.2.0-beta1).** Le manager résout à chaque cycle une source de modes (`_refresh_fan_mode_source()` → `FanModeSource(options, source, destination)`, logique pure dans `selection.py`) :
+> - **Aucune entité `select` déclarée** → `fan_modes` et écritures passent par l'accès fan de l'interface runtime (`underlying_fan_modes` / `async_set_underlying_fan_mode`), comportement historique.
+> - **Entité `select` déclarée et exploitable** → ses `attributes["options"]` remplacent la liste, et chaque changement passe par `select.select_option` (`hass.services.async_call`) sur cette entité.
+> - **Entité déclarée mais inutilisable** (`unavailable`/`unknown`, `options` vides) → repli sur le `climate` sous-jacent, sans erreur.
+>
+> Une erreur de service (`ServiceNotFound`, `HomeAssistantError`) est journalisée en avertissement : le mode n'est pas mémorisé, aucun événement n'est écrit, mais l'horodatage du dernier changement est tout de même posé pour ne pas marteler l'appel suivant. L'anti-redondance compare le **couple** (mode, entité pilotée) : un basculement de source ré-émet donc le même mode vers la nouvelle cible.
+
 ---
 
 ## 7. Migration / compatibilité utilisateur
@@ -284,7 +296,8 @@ Les VTherm existants possèdent `auto_fan_mode` dans leur config entry. Options 
 
 | Sujet | État | Décision |
 | ----- | ---- | -------- |
-| Mécanisme de **scope** de la factory | ✅ Tranché | `supports(thermostat)` sur la factory (True si `thermostat_type == over_climate`, fallback `underlying_fan_modes` non nul). |
+| Mécanisme de **scope** de la factory | ✅ Tranché | `supports(thermostat)` sur la factory (True si `thermostat_type == over_climate` **et** liste effective des `fan_modes` non nulle — celle du `climate` sous-jacent, ou celle de l'entité `select` déclarée si elle est exploitable). |
+| Source de la liste des `fan_modes` | ✅ Tranché (1.2.0-beta1) | Une entité `select` facultative (`fan_mode_select_entity`) **remplace** la liste du `climate` sous-jacent et reçoit les écritures via `select.select_option`. Inutilisable (`unavailable`/`unknown`/`options` vides) → repli silencieux sur le `climate`. |
 | Étendue de l'extension runtime | ✅ Tranché | Accès fan minimal + température régulée/cible/courante + `vtherm_hvac_mode` (implémenté en `vtherm_api` 0.4.0). |
 | **Migration** des configs existantes | 🟡 Partiel | Le manager lit l'ancienne clé `auto_fan_mode` de l'entry VTherm en fallback (`_resolve_level`). Migration auto vs manuelle à confirmer avec le mainteneur. |
 | Domaine du plugin | ✅ Tranché | `vtherm_auto_fan_extended` (aligné dépôt). |

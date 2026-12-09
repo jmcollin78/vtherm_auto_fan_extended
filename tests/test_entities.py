@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from custom_components.vtherm_auto_fan_extended.const import (
+    CONF_FAN_MODE_SELECT_ENTITY,
+    CONF_TARGET_VTHERM,
     PLATFORM_NUMBER,
     PLATFORM_SELECT,
     PLATFORM_SENSOR,
@@ -32,25 +34,79 @@ class FakeConfig:
         self.units = FakeUnits(temperature_unit)
 
 
-class FakeHass:
-    """Minimal hass stub used for data storage and config."""
+class FakeState:
+    """Minimal state stub exposing the option list of a select entity."""
 
-    def __init__(self, temperature_unit: str = "°C") -> None:
-        """Initialize an empty data mapping and a config."""
+    def __init__(self, state: str, options: list[str] | None = None) -> None:
+        """Store the state and its options attribute."""
+        self.state = state
+        self.attributes = {"options": options} if options is not None else {}
+
+
+class FakeStates:
+    """Minimal read-only state machine stub."""
+
+    def __init__(self, states: dict | None = None) -> None:
+        """Store the known entities."""
+        self._states = dict(states or {})
+
+    def get(self, entity_id: str):
+        """Return a known state or ``None``."""
+        return self._states.get(entity_id)
+
+
+class FakeEntry:
+    """Minimal config entry stub carrying its data."""
+
+    def __init__(self, data: dict) -> None:
+        """Store the entry data."""
+        self.data = data
+
+
+class FakeConfigEntries:
+    """Minimal config-entries manager stub."""
+
+    def __init__(self, entries: list[FakeEntry] | None = None) -> None:
+        """Store the registered entries."""
+        self.entries = list(entries or [])
+
+    def async_entries(self, domain: str):
+        """Return the registered entries whatever the domain."""
+        return self.entries
+
+
+class FakeHass:
+    """Minimal hass stub used for data storage, states and config."""
+
+    def __init__(
+        self,
+        temperature_unit: str = "°C",
+        states: dict | None = None,
+        entries: list[FakeEntry] | None = None,
+    ) -> None:
+        """Initialize an empty data mapping, a config, states and entries."""
         self.data: dict = {}
         self.config = FakeConfig(temperature_unit)
+        self.states = FakeStates(states)
+        self.config_entries = FakeConfigEntries(entries)
 
 
 class FakeRuntime:
     """Fake InterfaceThermostatRuntime bound to the manager."""
 
-    def __init__(self, hass: FakeHass, fan_modes: list[str]) -> None:
+    def __init__(
+        self,
+        hass: FakeHass,
+        fan_modes: list[str],
+        entry_infos: dict | None = None,
+    ) -> None:
         """Store the runtime values exposed to the manager."""
         self.hass = hass
         self.name = "fake"
         self.unique_id = "uid-1"
         self.entity_id = "climate.fake"
         self.underlying_fan_modes = fan_modes
+        self.entry_infos = entry_infos or {}
 
 
 class FakeAdder:
@@ -194,6 +250,83 @@ def test_select_options_follow_fan_modes() -> None:
     select = select_adder.entities[0]
     assert select.options == ["low", "high", "off"]
     assert select.current_option == "off"
+
+
+def test_ensure_entities_follows_a_declared_select() -> None:
+    """A fan-less climate gets its entities once its select publishes options.
+
+    The declared select lives in the plugin entry and the fan modes come from
+    its state, so this exercises the refreshed ``ensure_entities()`` path: the
+    switch, sensor and settings numbers are created at startup, then the
+    thresholds and the rest select appear when the select publishes.
+    """
+    select_entity = "select.fan_speed"
+    hass = FakeHass(
+        entries=[
+            FakeEntry(
+                {
+                    CONF_TARGET_VTHERM: "uid-1",
+                    CONF_FAN_MODE_SELECT_ENTITY: select_entity,
+                }
+            )
+        ],
+    )
+    runtime = FakeRuntime(hass, [])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, select_adder, switch_adder, sensor_adder = _register(
+        hass, runtime.unique_id
+    )
+
+    # The select publishes nothing yet: only the fan-mode independent entities.
+    hass.states = FakeStates({select_entity: FakeState("unknown", [])})
+    manager.ensure_entities()
+    assert len(switch_adder.entities) == 1
+    assert len(sensor_adder.entities) == 1
+    assert len(_settings(number_adder.entities)) == 2
+    assert len(_thresholds(number_adder.entities)) == 0
+    assert len(select_adder.entities) == 0
+
+    # The select publishes its options on a later cycle.
+    hass.states = FakeStates(
+        {select_entity: FakeState("medium", ["low", "medium"])}
+    )
+    manager.ensure_entities()
+
+    # The plugin entry supplies the list, so no exclusion pattern applies.
+    thresholds = _thresholds(number_adder.entities)
+    assert {e._fan_mode for e in thresholds} == {"low", "medium"}  # noqa: SLF001
+    assert len(_settings(number_adder.entities)) == 2
+    assert len(select_adder.entities) == 1
+    # The rest select mirrors the select's options, not the climate's.
+    assert select_adder.entities[0].options == ["low", "medium"]
+    # Neither the switch nor the sensor is recreated.
+    assert len(switch_adder.entities) == 1
+    assert len(sensor_adder.entities) == 1
+
+
+def test_ensure_entities_prefers_the_select_over_the_climate_modes() -> None:
+    """A declared select wins over the climate's own fan modes."""
+    select_entity = "select.fan_speed"
+    hass = FakeHass(
+        states={select_entity: FakeState("quiet", ["quiet", "turbo"])},
+        entries=[
+            FakeEntry(
+                {
+                    CONF_TARGET_VTHERM: "uid-1",
+                    CONF_FAN_MODE_SELECT_ENTITY: select_entity,
+                }
+            )
+        ],
+    )
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, select_adder, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+
+    thresholds = _thresholds(number_adder.entities)
+    assert {e._fan_mode for e in thresholds} == {"quiet", "turbo"}  # noqa: SLF001
+    assert select_adder.entities[0].options == ["quiet", "turbo"]
 
 
 def test_reconcile_removes_number_for_disappeared_fan_mode() -> None:

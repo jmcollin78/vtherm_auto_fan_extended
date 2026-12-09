@@ -27,6 +27,14 @@ export interface FieldPayload {
     readonly unit?: string;
     /** The accepted values, for a `select`. */
     readonly options?: readonly string[];
+    /**
+     * The domains an entity field accepts, for a `entity`.
+     *
+     * The shape is the `EntityFilter` of the SDK, so it is handed to
+     * `selectorOf` unchanged: an absent key means every domain, and an empty
+     * list means none.
+     */
+    readonly domains?: readonly string[];
 }
 
 /** The configuration in effect, with the description of its fields. */

@@ -123,10 +123,17 @@ cible inconnue n'est **pas** une erreur : elle est renvoyée telle quelle, avec
 | --- | --- | --- |
 | `enabled` | `bool` | `switch.is_on`, ou `DEFAULT_AUTO_FAN_ENABLED` si le switch n'existe pas |
 | `rest_mode` | `str \| null` | L'option courante du `select`, si elle fait toujours partie des `fan_mode` ; sinon `compute_default_rest_mode(...)` |
-| `threshold.<fan_mode>` | `float \| null` | `native_value` de l'entité `number`, `float(...)` ou `null` |
-| `exclusion_patterns` | `list[str]` | Les motifs stockés dans `entry.data`, ou `DEFAULT_EXCLUSION_PATTERNS` sans entrée |
 | `hysteresis` | `float` | `native_value` de l'entité `number`, ou `DEFAULT_HYSTERESIS_CELSIUS` / `DEFAULT_HYSTERESIS_FAHRENHEIT` selon l'unité si elle n'existe pas |
 | `min_delay` | `int` | `native_value` de l'entité `number`, ou `DEFAULT_MIN_DELAY_MINUTES` si elle n'existe pas |
+| `threshold.<fan_mode>` | `float \| null` | `native_value` de l'entité `number`, `float(...)` ou `null` |
+| `exclusion_patterns` | `list[str]` | Les motifs stockés dans `entry.data`, ou `DEFAULT_EXCLUSION_PATTERNS` sans entrée |
+| `fan_mode_select_entity` | `str \| null` | L'identifiant de l'entité `select` stocké dans `entry.data`, ou `null` quand aucun n'est déclaré |
+
+L'ordre ci-dessus est celui de `resolve_effective`, donc celui de `values` dans
+la réponse. Il **diffère** de l'ordre de `fields` (§3.4) : les réglages stockés
+dans l'entrée viennent en dernier parce qu'ils sont lus après les entités. Cet
+ordre ne porte aucune information de présentation — seul celui de `fields` en
+porte une.
 
 Trois distinctions importantes, chacune couverte par un test :
 
@@ -136,10 +143,12 @@ Trois distinctions importantes, chacune couverte par un test :
 - **Une clé absente n'est pas `null`.** Un `fan_mode` dont l'entité `number`
   n'existe pas ne produit **aucune** clé `threshold.<mode>`. C'est ce qui
   garantit que `fields` ne propose jamais un seuil sans entité derrière.
-- **Les deux réglages globaux, eux, sont toujours présents.** Ils ne dépendent
-  d'aucun `fan_mode` : `hysteresis` et `min_delay` sont servis même sans entité
-  derrière, avec la valeur par défaut. Un défaut plutôt qu'une absence, parce
-  qu'un `null` obligerait chaque lecteur à connaître la règle de repli.
+- **Les réglages globaux, eux, sont toujours présents.** Aucun ne dépend d'un
+  `fan_mode` : `hysteresis` et `min_delay` sont servis même sans entité derrière,
+  avec la valeur par défaut — un défaut plutôt qu'une absence, parce qu'un `null`
+  obligerait chaque lecteur à connaître la règle de repli.
+  `fan_mode_select_entity` suit la même règle de présence, mais son `null` porte
+  un sens : aucun `select` n'est déclaré (voir §8).
 
 Pour une cible inconnue, `values` vaut exactement :
 
@@ -147,16 +156,24 @@ Pour une cible inconnue, `values` vaut exactement :
 {
     "enabled": True,
     "rest_mode": None,
-    "exclusion_patterns": [...],
     "hysteresis": 0.2,
     "min_delay": 1,
+    "exclusion_patterns": [...],
+    "fan_mode_select_entity": None,
 }
 ```
 
-soit aucune clé `threshold.*` et `entry_id: null`. Les deux réglages qui ne
-dépendent d'aucun `fan_mode` restent servis : le formulaire de la carte est
-complet même avant qu'une entité n'existe, et une valeur enregistrée pour une
-cible inconnue est refusée par son nom plutôt que silencieusement ignorée.
+soit aucune clé `threshold.*` et `entry_id: null`. Les réglages qui ne dépendent
+d'aucun `fan_mode` restent servis : le formulaire de la carte est complet même
+avant qu'une entité n'existe, et une valeur enregistrée pour une cible inconnue
+est refusée par son nom plutôt que silencieusement ignorée.
+`fan_mode_select_entity` est servi `null` pour la même raison qu'une entité
+absente : sans entrée de configuration, aucun `select` n'est déclaré.
+
+`fan_mode_select_entity` est la seule valeur qui décrit **un autre état que le
+runtime** : elle vient de `entry.data`, pas d'une entité. Elle reste donc `null`
+tant que l'entrée n'en porte pas, alors même qu'un `select` exploitable peut
+exister dans la maison — c'est le manager qui le découvre, pas la carte.
 
 ### 3.4 Ordre de `fields`
 
@@ -166,15 +183,22 @@ cible inconnue est refusée par son nom plutôt que silencieusement ignorée.
    `values` ;
 2. `rest_mode` ;
 3. `enabled` ;
-4. `exclusion_patterns` ;
-5. `hysteresis` ;
-6. `min_delay`.
+4. `fan_mode_select_entity` ;
+5. `exclusion_patterns` ;
+6. `hysteresis` ;
+7. `min_delay`.
 
 L'ensemble des clés de `fields` est donc **égal** à l'ensemble des clés de
-`values`, mais **l'ordre diffère** : les seuils d'abord, puis les cinq réglages
+`values`, mais **l'ordre diffère** : les seuils d'abord, puis les sept réglages
 généraux. C'est ce qu'affirme
 `test_fields_describe_one_control_per_value` (égalité d'ensembles), et non une
 égalité de séquences.
+
+Cet ordre est **la seule information de position** dont dispose la carte : aucun
+rang n'est publié à côté des champs. `fan_mode_select_entity` est servi avant
+`exclusion_patterns` parce que les deux sont des listes de même rang dans la
+carte, et que l'ordre servi est ce qui tranche l'égalité. C'est ce qu'affirme
+`test_select_entity_field_precedes_the_exclusions`.
 
 ---
 
@@ -249,12 +273,21 @@ autres clés.
 | --- | --- | --- |
 | `number` | `min`, `max`, `step`, `unit` | Un champ numérique borné |
 | `select` | `options` | Une liste de choix |
+| `entity` | `domains` | Un sélecteur d'entité restreint aux domaines donnés |
 | `boolean` | — | Un interrupteur |
 | `text_list` | — | Une liste de textes |
 
 Un `kind` inconnu de la carte se dégrade en champ texte : c'est un choix
 explicite, pour qu'un `kind` ajouté côté Python reste éditable plutôt que de
-faire disparaître le champ.
+faire disparaître le champ. `entity` est le premier `kind` qui exige de la carte
+autre chose qu'un texte ou un nombre : la carte doit lui consacrer un bras
+explicite, sinon la dégradation générale s'applique et l'entité n'est plus
+choisie dans une liste mais tapée à la main.
+
+`domains` est une liste de domaines HA (`["select"]`) et non un domaine unique :
+la forme est celle d'un filtre, pour qu'un futur champ puisant dans deux domaines
+n'ait pas à changer de schéma. Côté carte, elle correspond au `EntityFilter` du
+SDK, donc elle se transmet telle quelle au sélecteur d'entité.
 
 ### 5.1 Le champ de seuil
 
@@ -292,12 +325,33 @@ manager, les entités `number` présentes sont la seule évidence disponible, et
 une liste vide vaut mieux qu'une liste devinée. La carte n'a donc aucune liste
 en dur.
 
-### 5.3 Les champs simples
+### 5.3 Les champs simples et le champ d'entité
 
 ```python
 {"key": "enabled", "kind": "boolean"}
+{"key": "fan_mode_select_entity", "kind": "entity", "domains": ["select"]}
 {"key": "exclusion_patterns", "kind": "text_list"}
 ```
+
+`fan_mode_select_entity` est servi **entre** `enabled` et `exclusion_patterns`,
+et ce sont ces trois champs qui sont dits « simples » : aucune borne, aucune
+liste d'options calculée. Couvert par `test_select_entity_field_precedes_the_exclusions`.
+
+Le champ ne porte **aucune option** : la carte ne reçoit pas la liste des entités
+`select` de la maison, elle reçoit le droit d'en chercher une. C'est la même
+répartition que pour `rest_mode`, où les options viennent du runtime et non de la
+carte, mais poussée un cran plus loin : la population des entités `select` n'est
+pas une propriété de la configuration, donc la servir figerait un instantané que
+la carte devrait rafraîchir elle-même.
+
+`domains` est ce qui empêche de choisir un `climate`, un `input_boolean` ou une
+entité disparue de la liste. La validation (§7.1) ne vérifie que le préfixe de
+domaine, pas l'existence : le champ accepte donc une entité créée plus tard, ou
+temporairement absente.
+
+Le champ n'a **pas** d'entrée dans la table des rangs de la carte. Il est de même
+rang que `exclusion_patterns`, et c'est l'ordre servi — `fan_mode_select_entity`
+avant `exclusion_patterns` — qui tranche l'égalité dans la carte.
 
 ### 5.4 Le champ d'hystérésis
 
@@ -344,8 +398,10 @@ Couvert par `test_min_delay_field_is_unitless_and_in_minutes`.
 
 Les deux champs sont servis pour **toutes** les cibles, y compris une cible
 inconnue : le formulaire reste complet même quand aucune entité n'existe encore,
-et la validation refuse alors par son nom. C'est ce qu'affirme
-`test_values_are_the_six_editable_settings` et la mise à jour de
+et la validation refuse alors par son nom. Il en va de même de
+`fan_mode_select_entity`, dont la valeur se lit dans `entry.data` et vaut donc
+`null` sans entrée. C'est ce qu'affirme
+`test_values_are_the_seven_editable_settings` et la mise à jour de
 `test_unknown_thermostat_answers_no_entry_and_no_values`.
 
 ---
@@ -392,6 +448,7 @@ contrôle », ce qui permet à la carte de placer le message au bon endroit.
 | `threshold.<mode>` | `0.0 <= valeur <= 10.0` | `out_of_range` |
 | `enabled` | `bool` strict | `invalid_type` |
 | `rest_mode` | `str` appartenant à `fan_modes` | `out_of_range` |
+| `fan_mode_select_entity` | `null`, ou `str` dont le domaine est `select` | `invalid_type` |
 | `exclusion_patterns` | `list` de `str` | `invalid_type` |
 | `exclusion_patterns` | Chaque motif compile | `invalid_regex` |
 | `hysteresis` | Entier ou flottant, **jamais** un `bool` ni `null` | `invalid_type` |
@@ -417,6 +474,20 @@ un `number` à pas de `1`, et `5.7` y devient `5`.
 Le refus explicite de `bool` sur un seuil n'est pas de la coquetterie : `bool`
 est une sous-classe de `int` en Python, et `True` ne doit pas devenir un seuil
 d'un degré.
+
+`fan_mode_select_entity` est le seul champ dont la validation **ne consulte pas
+l'état de la maison**. `_check_select_entity(value)` se contente de `null` ou
+d'un `str` préfixé `select.` : l'entité n'a pas besoin d'exister au moment où le
+réglage est enregistré. Deux conséquences assumées :
+
+- une entité créée plus tard, ou momentanément absente, reste un réglage valide ;
+- le code d'échec est toujours `invalid_type`, jamais `out_of_range` — une
+  entité inexistante n'est pas une valeur hors bornes, c'est une chaîne qui n'est
+  pas du bon domaine.
+
+C'est aussi pourquoi `null` est **valide** pour ce champ : il ne décrit pas une
+valeur de contrôle mais la suppression d'un câblage. Voir §8 pour l'effet de
+cette suppression sur `entry.data`.
 
 **Une case vidée arrive en `null`, jamais en clé absente.** Le lot est transmis
 en JSON, qui supprime une clé dont la valeur est `undefined` : si la carte
@@ -457,37 +528,52 @@ délibéré.
    le même lot. L'écriture passe par `_publish`, qui affecte l'attribut `_attr_*`
    puis appelle `async_write_ha_state()` — exactement ce que fait le setter de
    l'entité.
-2. **Les motifs ensuite**, et seulement s'ils diffèrent des motifs stockés :
+2. **Les réglages stockés ensuite**, dans **une seule** écriture d'entrée :
 
    ```python
-   hass.config_entries.async_update_entry(
-       entry,
-       data={
-           **entry.data,
-           CONF_EXCLUSION_PATTERNS: list(changes[FIELD_EXCLUSION_PATTERNS]),
-       },
-   )
+   data = _merged_entry_data(entry, changes)
+
+   if data is not None:
+       hass.config_entries.async_update_entry(entry, data=data)
+   else:
+       manager = get_manager(hass, thermostat)
+       if manager is not None:
+           await manager.on_config_changed()
    ```
 
-   Le `**entry.data` n'est pas décoratif : les données de l'entrée portent à la
-   fois la cible (`target_vtherm_unique_id`) et les motifs. Un `data={...}` nu
-   supprimerait la cible et orphelinerait la configuration.
+   `_merged_entry_data` part de `dict(entry.data)` et n'y touche que ce que le
+   lot demande réellement. Le `dict(entry.data)` n'est pas décoratif : les
+   données de l'entrée portent à la fois la cible
+   (`target_vtherm_unique_id`) et les réglages. Un `data={...}` nu supprimerait
+   la cible et orphelinerait la configuration.
 
-3. **Sinon**, le manager est rafraîchi **une seule fois** pour tout le lot :
+   Les deux réglages stockés — les motifs et l'entité `select` — passent par
+   **cette seule** écriture. Deux appels séparés rechargeraient l'intégration
+   deux fois pour un seul enregistrement, et le second rechargement
+   interviendrait sur une entrée déjà en cours de rechargement.
 
-   ```python
-   manager = get_manager(hass, thermostat)
-   if manager is not None:
-       await manager.on_config_changed()
-   ```
+   La fonction renvoie `None` quand **rien** n'a changé, et ce `None` n'est pas
+   un cas d'erreur : c'est le refus d'un rechargement inutile. Sans lui, un
+   enregistrement à l'identique — fréquent quand la carte renvoie tout son
+   formulaire — redémarrerait le thermostat pour rien.
 
-   Pas une fois par champ : le manager réévalue l'ensemble.
+3. **Sinon**, c'est-à-dire quand aucun réglage stocké n'a changé, le manager
+   est rafraîchi **une seule fois** pour tout le lot. Pas une fois par champ :
+   le manager réévalue l'ensemble.
 
-Quand les motifs changent, le manager n'est **pas** rafraîchi ici : la mise à
-jour de l'entrée déclenche `_async_update_options`, qui recharge l'entrée, ce
-qui recrée les entités de seuil et réévalue tout. Un second rafraîchissement
-serait redondant. Le détail est dans
+Un lot qui ne touche **que** des valeurs d'entités ne passe donc jamais par
+l'écriture d'entrée, et un lot qui touche un réglage stocké ne rafraîchit pas le
+manager directement : la mise à jour de l'entrée déclenche `_async_update_options`,
+qui recharge l'entrée, ce qui recrée les entités de seuil et réévalue tout. Un
+second rafraîchissement serait redondant. Le détail est dans
 [`auto-fan-dashboard.md`](./auto-fan-dashboard.md) §7.
+
+**Retirer l'entité `select` supprime la clé, elle ne la met pas à `null`.**
+`_merged_entry_data` fait `data.pop(CONF_FAN_MODE_SELECT_ENTITY, None)` : une
+entrée qui n'a jamais déclaré de `select` doit être indiscernable d'une entrée
+dont le `select` vient d'être retiré. C'est une différence avec le transport, où
+une case vidée arrive bien en `null` (§7.1) — `null` est la façon de **dire**
+« retire-le », pas la façon de le **stocker**.
 
 ---
 
@@ -510,19 +596,20 @@ qu'il n'ait rien écrit.
 
 ## 10. Couverture de test
 
-`tests/test_websocket_api.py` contient 21 tests, un par comportement asserté.
+`tests/test_websocket_api.py` contient 22 tests, un par comportement asserté.
 
 | Test | Comportement |
 | --- | --- |
 | `test_get_returns_the_thermostat_and_its_entry` | La réponse nomme le thermostat et son entrée |
-| `test_values_are_the_six_editable_settings` | Les six réglages éditables sont présents, par clé |
+| `test_values_are_the_seven_editable_settings` | Les sept réglages éditables sont présents, par clé |
 | `test_threshold_entity_absent_from_the_answer_when_missing` | Un `fan_mode` sans entité ne produit pas de clé |
 | `test_none_value_is_reported_as_none_not_zero` | Une entité sans valeur reste `null` |
 | `test_fields_describe_one_control_per_value` | Autant de champs que de valeurs, clés égales |
 | `test_threshold_field_carries_the_python_bounds` | `min`, `max`, `step` viennent des constantes |
 | `test_rest_mode_field_offers_the_fan_modes_present` | `options` = les `fan_mode` présents ; `kind` de `enabled` et `exclusion_patterns` |
+| `test_select_entity_field_precedes_the_exclusions` | `kind` `entity`, `domains` `["select"]`, servi avant `exclusion_patterns` |
 | `test_omitted_thermostat_resolves_the_only_configured_target` | Cible omise + une seule cible configurée ⇒ résolue |
-| `test_unknown_thermostat_answers_no_entry_and_no_values` | Cible inconnue ⇒ `entry_id: null`, mais les six valeurs restent servies |
+| `test_unknown_thermostat_answers_no_entry_and_no_values` | Cible inconnue ⇒ `entry_id: null`, mais les sept valeurs restent servies |
 | `test_save_reports_success_and_the_values_in_effect` | Succès : `saved: true`, valeurs relues |
 | `test_a_refused_save_is_a_result_not_a_transport_error` | Refus : `success` vrai, `saved: false`, codes par champ |
 | `test_a_refused_save_writes_nothing` | Un refus n'écrit aucune entité |
@@ -564,17 +651,19 @@ Réponse (extrait) :
     "values": {
       "enabled": true,
       "rest_mode": "low",
+      "hysteresis": 0.2,
+      "min_delay": 1,
       "threshold.low": 1.5,
       "threshold.high": 3.0,
       "exclusion_patterns": ["off", "^auto$"],
-      "hysteresis": 0.2,
-      "min_delay": 1
+      "fan_mode_select_entity": "select.studio_fan_modes"
     },
     "fields": [
       {"key": "threshold.low", "kind": "number", "min": 0.0, "max": 10.0, "step": 0.1, "unit": "°C"},
       {"key": "threshold.high", "kind": "number", "min": 0.0, "max": 10.0, "step": 0.1, "unit": "°C"},
       {"key": "rest_mode", "kind": "select", "options": ["low", "medium", "high"]},
       {"key": "enabled", "kind": "boolean"},
+      {"key": "fan_mode_select_entity", "kind": "entity", "domains": ["select"]},
       {"key": "exclusion_patterns", "kind": "text_list"},
       {"key": "hysteresis", "kind": "number", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "°C"},
       {"key": "min_delay", "kind": "number", "min": 0, "max": 60, "step": 1, "unit": null}
@@ -582,6 +671,12 @@ Réponse (extrait) :
   }
 }
 ```
+
+L'ordre des clés de `values` n'est **pas** celui de `fields` et ce n'est pas un
+défaut : `values` suit l'ordre de `resolve_effective`, où les réglages stockés
+viennent en dernier, tandis que `fields` suit l'ordre d'affichage voulu par la
+carte. Seul l'ordre de `fields` porte une information de présentation (§3.4) ;
+celui de `values` n'en porte aucune.
 
 Écrire un lot refusé :
 
