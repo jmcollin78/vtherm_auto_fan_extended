@@ -113,11 +113,11 @@ def bundle_url(version: str) -> str:
 ```
 
 La version vient de `manifest.json` (`manifest_version()` lit la clé
-`version`, avec `"0"` en repli). Avec la version courante `1.0.0`, l'URL
+`version`, avec `"0"` en repli). Avec la version courante `1.1.0`, l'URL
 déclarée est donc :
 
 ```
-/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=1.0.0
+/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=1.1.0
 ```
 
 Le paramètre `?v=` sert uniquement à casser le cache du navigateur : une

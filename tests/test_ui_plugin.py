@@ -184,15 +184,15 @@ async def test_unregister_without_declaration_is_a_noop() -> None:
 
 def test_served_url_carries_the_manifest_version() -> None:
     """The served URL carries the version read from the manifest."""
-    assert manifest_version() == "1.0.0"
-    assert bundle_url(manifest_version()) == f"{STATIC_URL}/{BUNDLE_NAME}?v=1.0.0"
+    assert manifest_version() == "1.1.0"
+    assert bundle_url(manifest_version()) == f"{STATIC_URL}/{BUNDLE_NAME}?v=1.1.0"
 
 
 def test_served_url_differs_between_two_versions() -> None:
     """Two manifest versions produce two distinct URLs."""
     first = bundle_url("0.1.0")
-    second = bundle_url("1.0.0")
+    second = bundle_url("1.1.0")
 
     assert first == f"{STATIC_URL}/{BUNDLE_NAME}?v=0.1.0"
-    assert second == f"{STATIC_URL}/{BUNDLE_NAME}?v=1.0.0"
+    assert second == f"{STATIC_URL}/{BUNDLE_NAME}?v=1.1.0"
     assert first != second
