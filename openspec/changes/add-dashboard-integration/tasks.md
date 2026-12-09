@@ -100,6 +100,20 @@
   one on this branch, so `0.2.0` adopts those very registry entries and reconciles them as soon
   as the thermostat publishes its fan modes again. Nothing needs cleaning by hand.
 
+  **One defect was found and fixed while preparing this acceptance**, so that the manual test
+  below does not have to rediscover it. Clearing a number box in the configuration card produced
+  `undefined`; JSON drops such a key, so the integration received an empty batch, had nothing to
+  refuse, wrote nothing, and answered `saved: true` while the card reported success. Fixed in
+  commit `475cca6` by sending `null` for an emptied control and refusing `undefined` at the batch
+  boundary, with a UI test and a Python test. The fix lives in the UI bundle only, so the
+  rebuilt `www/vtherm-auto-fan-extended.js` must be the one deployed for the observation to be
+  meaningful.
+
+  Two prerequisites for whichever instance is used next: the bundle in `www/` must ship (it is
+  included by `release.yaml`), and Home Assistant must be **restarted** after the upgrade —
+  without a restart the manifest keeps reading the previous version and neither WebSocket
+  command exists.
+
 ## Workflow follow-up
 
 - Archive the change once the review requirements are satisfied, then verify the archived result.
