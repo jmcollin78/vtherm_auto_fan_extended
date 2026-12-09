@@ -27,9 +27,17 @@ means the `fan_mode` never participates), so non-normalized `fan_modes`
 
 ## Requirements
 
-- Home Assistant `2025.1.0+`
+- Home Assistant `2025.8.0+` — the same floor `hacs.json` declares, so HACS
+  refuses an older installation rather than installing a build that cannot run.
 - `versatile_thermostat` core with external Feature Manager support
-- `vtherm_api >= 0.4.0`
+- `vtherm_api >= 0.13.1`. That is the first release whose public UI plugin
+  registry is stable: `register_ui_plugin` / `unregister_ui_plugin` do not exist
+  in `0.9.0`, and no `0.10.x` was ever published.
+
+The dashboard plugin described below is **optional**. It needs
+[`vtherm_dashboard`](https://github.com/jmcollin78/vtherm_dashboard) `>= 0.3.0`
+and stays inert when that integration is absent: nothing is served, nothing is
+registered, and no warning is logged for that absence alone.
 
 ## Installation
 
@@ -78,12 +86,58 @@ The manager exposes its state under the top-level `auto_fan` attribute section:
 - `rest_mode` — configured rest `fan_mode`
 - `thresholds` — per `fan_mode` activation thresholds
 
+## Dashboard plugin
+
+When [`vtherm_dashboard`](https://github.com/jmcollin78/vtherm_dashboard) is
+installed, the integration contributes two native surfaces to it. Both are
+declared once per Home Assistant instance under the plugin id `auto_fan`, and
+withdrawn when the last config entry is removed.
+
+- A **read-only widget** on every compatible thermostat, showing the state the
+  manager already publishes under the `auto_fan` attribute: gap, selected and
+  sent `fan_mode`, rest `fan_mode`, and the threshold table. The three states a
+  threshold can be in stay visually distinct: a participating value is printed
+  as-is, `0` renders as *inactive*, and an unreachable entity renders as an em
+  dash. An absent value is never shown as zero.
+- A **configuration card** in the thermostat settings, in the *Optional
+  features* group (`CORE_MENU_GROUPS.features`, *Fonctionnalités* in French). It
+  edits the same values as the entities — the per-`fan_mode` thresholds, the
+  rest mode, the enable switch and the exclusion patterns — and saves through
+  this integration's own WebSocket API. A refused save reports per-field errors
+  and keeps the draft untouched.
+
+The browser bundle is served from the component itself, at
+`/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=<version>`; the
+query string carries the integration version so a manifest bump invalidates the
+cached module.
+
+See the two reference pages, both in French like the rest of
+`documentation/tech-docs/`:
+
+- [Le plugin de tableau de bord](documentation/tech-docs/auto-fan-dashboard.md)
+- [L'API WebSocket de configuration](documentation/tech-docs/auto-fan-websocket-api.md)
+
 ## Development
 
 See [documentation/tech-docs/auto-fan-plugin.md](documentation/tech-docs/auto-fan-plugin.md)
 for the full migration plan and architecture.
 
+Python tests:
+
 ```bash
 pip install -r requirements_test.txt
 pytest
 ```
+
+TypeScript sources and tests live in `ui/`. The committed bundle under
+`custom_components/vtherm_auto_fan_extended/www/` is what Home Assistant serves,
+so rebuild it and commit the result after any change to `ui/src/`:
+
+```bash
+npm --prefix ui ci
+npm --prefix ui test
+npm --prefix ui run typecheck
+npm --prefix ui run build
+```
+
+Changes between releases are listed in [CHANGELOG.md](CHANGELOG.md).
