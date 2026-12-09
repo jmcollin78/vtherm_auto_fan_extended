@@ -420,26 +420,7 @@ qu'il n'ait rien écrit.
 
 ---
 
-## 10. Un code déclaré mais jamais émis
-
-`const.py` déclare :
-
-```python
-ERR_NO_CONFIG_ENTRY = "no_config_entry"
-```
-
-avec le commentaire « code de transport, utilisé seulement quand aucune entrée
-ne porte les réglages d'un thermostat ». **Aucun handler ne l'émet** : une cible
-sans entrée est une réponse normale, avec `entry_id: null` (§3.2).
-
-Le catalogue de traduction du bundle porte pourtant une clé
-`error.no_config_entry`. C'est le côté mort de la paire : la constante et la
-traduction existent, le code n'est jamais produit. À nettoyer d'un côté ou de
-l'autre, ou à câbler si un cas d'usage apparaît.
-
----
-
-## 11. Couverture de test
+## 10. Couverture de test
 
 `tests/test_websocket_api.py` contient 16 tests, un par comportement asserté.
 
@@ -464,7 +445,7 @@ l'autre, ou à câbler si un cas d'usage apparaît.
 
 ---
 
-## 12. Exemple complet
+## 11. Exemple complet
 
 Lire :
 

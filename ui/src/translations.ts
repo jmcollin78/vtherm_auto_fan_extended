@@ -16,12 +16,6 @@ export const en = {
     "contribution.card.title": "Auto fan",
     "contribution.card.icon": "Auto fan",
 
-    "common.yes": "Yes",
-    "common.no": "No",
-    "common.none": "—",
-    "common.unknown": "Unknown",
-    "common.unit.minutes": "min",
-
     "widget.title": "Auto fan",
     "widget.disabled": "The auto fan is switched off.",
     "widget.waiting": "No evaluation yet.",
@@ -31,8 +25,6 @@ export const en = {
     "widget.rest": "Rest mode",
     "widget.thresholds": "Thresholds",
     "widget.inactive": "inactive",
-    "widget.never": "never",
-    "widget.error": "The auto fan state could not be read.",
 
     "config.title": "Auto fan",
     "config.group.thresholds": "Thresholds",
@@ -60,7 +52,6 @@ export const en = {
     "error.unknown_field": "This field is not known to the integration.",
     "error.invalid_type": "This value has the wrong type.",
     "error.out_of_range": "This value is outside the allowed range.",
-    "error.no_config_entry": "No thermostat is configured for the auto fan.",
     "error.unauthorized": "Only an administrator may change this configuration.",
     "error.unknown": "The configuration could not be saved.",
 };
@@ -69,12 +60,6 @@ export const fr = {
     "contribution.widget.title": "Ventilateur auto",
     "contribution.card.title": "Ventilateur auto",
     "contribution.card.icon": "Ventilateur auto",
-
-    "common.yes": "Oui",
-    "common.no": "Non",
-    "common.none": "—",
-    "common.unknown": "Inconnu",
-    "common.unit.minutes": "min",
 
     "widget.title": "Ventilateur auto",
     "widget.disabled": "Le ventilateur auto est désactivé.",
@@ -85,8 +70,6 @@ export const fr = {
     "widget.rest": "Mode de repos",
     "widget.thresholds": "Seuils",
     "widget.inactive": "inactif",
-    "widget.never": "jamais",
-    "widget.error": "L'état du ventilateur auto n'a pas pu être lu.",
 
     "config.title": "Ventilateur auto",
     "config.group.thresholds": "Seuils",
@@ -114,7 +97,6 @@ export const fr = {
     "error.unknown_field": "Ce champ n'est pas connu de l'intégration.",
     "error.invalid_type": "Cette valeur n'a pas le bon type.",
     "error.out_of_range": "Cette valeur est hors de la plage autorisée.",
-    "error.no_config_entry": "Aucun thermostat n'est configuré pour le ventilateur auto.",
     "error.unauthorized": "Seul un administrateur peut modifier cette configuration.",
     "error.unknown": "La configuration n'a pas pu être enregistrée.",
 } satisfies CompleteCatalog<typeof en>;

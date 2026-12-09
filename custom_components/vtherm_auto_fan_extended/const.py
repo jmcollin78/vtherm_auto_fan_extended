@@ -216,6 +216,3 @@ KIND_TEXT_LIST = "text_list"
 ERR_UNKNOWN_FIELD = "unknown_field"
 ERR_INVALID_TYPE = "invalid_type"
 ERR_OUT_OF_RANGE = "out_of_range"
-
-#: Transport-level code, used only when no entry owns a thermostat's settings.
-ERR_NO_CONFIG_ENTRY = "no_config_entry"
