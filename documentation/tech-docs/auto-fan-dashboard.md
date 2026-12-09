@@ -223,13 +223,15 @@ l'auto-fan n'affiche ni widget ni carte.
 ATTR_AUTO_FAN_SECTION = "auto_fan"
 ```
 
-La section contient toujours les six mêmes clés, même avant la première
+La section contient toujours les huit mêmes clés, même avant la première
 évaluation — un consommateur peut donc distinguer « valeur inconnue » (`None`)
 de « clé absente » :
 
 | Clé | Type | Sens |
 | --- | --- | --- |
 | `enabled` | `bool` | Le switch d'activation de l'auto-fan |
+| `current_temperature` | `float \| None` | Température courante utilisée pour l'évaluation |
+| `target_temperature` | `float \| None` | Température cible utilisée pour l'évaluation |
 | `current_gap` | `float \| None` | Écart entre la température courante et la cible |
 | `selected_fan_mode` | `str \| None` | Le `fan_mode` choisi par l'algorithme |
 | `sent_fan_mode` | `str \| None` | Le `fan_mode` effectivement envoyé au climate sous-jacent |
@@ -299,14 +301,19 @@ Le tableau de décision a quatre lignes :
 | Sent mode | `sent_fan_mode` |
 | Rest mode | `rest_mode` |
 
-Le tableau des seuils a une ligne par `fan_mode`, avec trois rendus distincts
-pour la valeur :
+Le tableau des seuils a une ligne par `fan_mode` **dont le seuil est connu**,
+avec deux rendus distincts pour la valeur :
 
 | Cas | Rendu | Classe CSS |
 | --- | --- | --- |
-| `undefined` (pas d'entrée) | `—` | `missing` |
 | `0` | « inactive » (`widget.inactive`) | `inactive` |
 | autre nombre | La valeur brute, sans unité | — |
+
+Un `fan_mode` publié avec `None` (entité `number` sans valeur) n'a **pas** de
+ligne : sans seuil il ne peut jamais être sélectionné, et l'afficher laisserait
+croire le contraire. Quand aucun `fan_mode` n'a de seuil, le tableau n'est pas
+dessiné du tout. La classe `missing` reste utilisée par le tableau de décision,
+où une valeur absente est bien un trou dans une liste fermée.
 
 La valeur d'un seuil n'est **pas** mise en forme : elle est rendue telle que
 publiée. Seul l'écart (`current_gap`) est formaté, avec `toFixed(1)` et l'unité
@@ -368,27 +375,72 @@ Conséquences de conception, toutes vérifiables dans `ui/src/config-card.ts` :
 L'ordre des boutons dans la barre d'action est : l'indicateur « modifications non
 enregistrées », puis **Discard**, puis **Save** en dernier (classe `primary`).
 
-### 5.3 Les champs
+### 5.3 La surface de la carte
+
+Le tableau de bord insère la contribution telle quelle : il n'ajoute **aucune**
+carte autour d'elle, et ne dessine pas non plus de barre d'action quand
+`save_actions` vaut `"component"`. C'est l'inverse du widget de synthèse, que
+sa grille encadre, et de l'interrupteur d'activation, que le tableau de bord
+encadre aussi. Une carte de configuration qui ne dessine pas sa surface
+s'affiche donc sans bordure, sans fond et sans coins arrondis, et paraît
+étrangère à la page.
+
+La carte dessine cette surface elle-même, à l'identique des sections de
+configuration natives :
+
+| Élément | Déclaration |
+| --- | --- |
+| `:host` | `display: block; box-sizing: border-box; padding: 16px; color: var(--primary-text-color)` |
+| `ha-card` | `display: block; max-width: 1240px` |
+| Fond | `var(--vtherm-surface, var(--card-background-color))` |
+| Bordure | `1px solid var(--vtherm-border, var(--divider-color))` |
+| Rayon | `var(--ha-card-border-radius, 12px)` |
+| Corps | `.card-content` avec `padding: 16px` |
+| Actions | `.card-actions`, frère de `.card-content` dans le même `ha-card`, `padding: 8px 16px 16px` |
+
+`--vtherm-surface` et `--vtherm-border` viennent de l'apparence choisie dans le
+tableau de bord. Un plugin ne peut pas importer ses classes internes : les deux
+jetons sont donc lus directement sur `ha-card`, avec les variables de Home
+Assistant en repli, ce qui couvre aussi un rendu hors tableau de bord.
+
+Le cadre est **commun à tous les états** : chargement, chargement vide, échec de
+lecture — avec son bouton **Retry** — et carte chargée. `ha-card` peut ne pas
+être défini dans l'environnement : Lit rend alors ses enfants et seule la
+surface manque.
+
+### 5.4 Les champs
 
 La carte ne code aucune borne : elle reçoit la description de chaque champ
 (`key`, `kind`, `min`, `max`, `step`, `unit`, `options`) du message
 `config/get` et la traduit en définition de champ. Une borne changée en Python
 atteint donc la carte **sans reconstruire le bundle**.
 
-Le regroupement en deux sections est fait côté carte :
+Le regroupement en trois sections est fait côté carte :
 
-| Groupe | Contenu |
-| --- | --- |
-| `config.group.thresholds` | Un champ par `threshold.<fan_mode>` |
-| `config.group.general` | `rest_mode`, `enabled`, `exclusion_patterns` |
+| Groupe | Contenu | Rendu |
+| --- | --- | --- |
+| `config.group.control` | `enabled`, `rest_mode` | En premier |
+| `config.group.thresholds` | Un champ par `threshold.<fan_mode>` | Après les entités |
+| `config.group.general` | `exclusion_patterns` | En dernier |
 
-`config.group.thresholds` est toujours rendu en premier.
+Les trois groupes disent ce qu'une clé **est** : le groupe de pilotage porte les
+deux entités qui disent si la fonction tourne, les seuils règlent chaque
+`fan_mode`, le dernier rassemble la configuration stockée par l'intégration.
+`rest_mode` et `enabled` ne sont donc pas dans « Settings » : ce ne sont pas des
+options de configuration, mais des entités. Ils ouvrent la carte, puisque rien
+de ce qui suit n'a d'effet tant que l'interrupteur est éteint.
+
+L'ordre **ne suit pas** celui du transport. L'intégration écrit `rest_mode`
+avant `enabled`, mais la carte dessine l'interrupteur en premier : c'est le
+contrôle que l'utilisateur cherche d'abord, celui qui décide si le reste de la
+carte a un effet. Un rang explicite (`rankOf` dans `ui/src/keys.ts`) fixe cet
+ordre et le test le vérifie sur la charge réellement servie.
 
 Une valeur numérique est arrondie quand `step` est un entier
 (`Number.isInteger(field.step)`), pour éviter d'afficher `2.0000000001` sur un
 champ à pas de 1.
 
-### 5.4 Les textes
+### 5.5 Les textes
 
 Tous les libellés passent par le catalogue de traductions du bundle
 (`ui/src/translations.ts`), en anglais et en français. Les codes d'erreur sont

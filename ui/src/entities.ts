@@ -31,6 +31,10 @@ import { ATTR_AUTO_FAN_SECTION, COMPONENT_DOMAIN } from "./keys.js";
 export interface AutoFanSection {
     /** Whether the feature is switched on. `undefined` while unknown. */
     readonly enabled: boolean | undefined;
+    /** The current room temperature used by the last evaluation. */
+    readonly currentTemperature: number | undefined;
+    /** The target temperature used by the last evaluation. */
+    readonly targetTemperature: number | undefined;
     /** The temperature gap the last evaluation measured. */
     readonly currentGap: number | undefined;
     /** The `fan_mode` the last evaluation selected, whatever was sent. */
@@ -188,6 +192,8 @@ export function sectionOf(
     }
     return {
         enabled: booleanOf(raw["enabled"]),
+        currentTemperature: numberOf(raw["current_temperature"]),
+        targetTemperature: numberOf(raw["target_temperature"]),
         currentGap: numberOf(raw["current_gap"]),
         selectedFanMode: textOf(raw["selected_fan_mode"]),
         sentFanMode: textOf(raw["sent_fan_mode"]),

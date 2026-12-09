@@ -292,6 +292,18 @@ function styleTextOf(element: HTMLElement): string {
         .join("\n");
 }
 
+/** The headings of the groups, in the order the card draws them. */
+function headingsOf(card: AutoFanConfigCard): (string | undefined)[] {
+    const headings = card.shadowRoot?.querySelectorAll("h3") ?? [];
+    return Array.from(headings).map((heading) => heading.textContent?.trim());
+}
+
+/** The heading of the group that holds a field. */
+function headingOfField(card: AutoFanConfigCard, label: string): string | undefined {
+    const fields = fieldOf(card, label).parentElement;
+    return fields?.previousElementSibling?.textContent?.trim();
+}
+
 let server: Server;
 
 beforeEach(() => {
@@ -394,6 +406,87 @@ describe("the read and the local draft", () => {
         expect(textOf(card)).toContain("The configuration was saved.");
         expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.8);
         expect(buttonOf(card, "Save").disabled).toBe(true);
+    });
+});
+
+describe("the frame of the card", () => {
+    it("draws its own card, because the dashboard wraps no contribution", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The dashboard puts its contribution in the page as it is: a plugin
+        // that draws no card shows no card at all.
+        const frame = card.shadowRoot?.querySelector("ha-card");
+        expect(frame).not.toBeNull();
+        expect(frame?.querySelector(".card-content")).not.toBeNull();
+
+        // The fields live in the card's body, the actions in its own row.
+        const content = frame?.querySelector(".card-content");
+        expect(content?.contains(selectorOf(card, "Rest mode"))).toBe(true);
+        const actions = frame?.querySelector(".card-actions");
+        expect(actions).not.toBeNull();
+        expect(content?.contains(actions ?? null)).toBe(false);
+        const buttons = Array.from(actions?.querySelectorAll("button") ?? []);
+        expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Discard", "Save"]);
+    });
+
+    it("frames the loading state too", async () => {
+        const hass = createFakeHass();
+        // An answer that never comes: the card stays on its loading state.
+        hass.setWebSocketHandler(() => new Promise(() => {}));
+        const card = await renderCard(hass);
+
+        const frame = card.shadowRoot?.querySelector("ha-card");
+        expect(frame?.textContent?.trim()).toBe("Loading…");
+    });
+
+    it("frames a failed read, and retries from the card's action row", async () => {
+        const hass = createFakeHass();
+        hass.setWebSocketHandler(() => {
+            throw { code: "unauthorized" };
+        });
+        const card = await renderCard(hass);
+
+        const frame = card.shadowRoot?.querySelector("ha-card");
+        expect(frame?.querySelector(".card-content")?.textContent?.trim()).toBe(
+            "Only an administrator may change this configuration.",
+        );
+        expect(buttonOf(card, "Retry")).toBeDefined();
+
+        // The retry reads again, and this time the integration answers.
+        installServer(hass, server);
+        buttonOf(card, "Retry").click();
+        await settle(card);
+        expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.5);
+    });
+});
+
+describe("the sections of the card", () => {
+    it("draws the entities, then the thresholds, then the settings", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+
+        expect(headingOfField(card, thresholdLabel("on_low"))).toBe("Thresholds");
+        expect(headingOfField(card, "Enable the auto fan")).toBe("Control");
+        expect(headingOfField(card, "Rest mode")).toBe("Control");
+        expect(headingOfField(card, "Exclusion patterns")).toBe("Settings");
+    });
+
+    it("draws the switch before the rest mode, whatever the order of the transport", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The integration serves the rest mode first; the card decides.
+        const served = payloadOf(server).fields.map((field) => field.key);
+        expect(served.indexOf(FIELD_REST_MODE)).toBeLessThan(served.indexOf(FIELD_ENABLED));
+
+        const drawn = controlsOf(card).map((control) => control.label);
+        expect(drawn.indexOf("Enable the auto fan")).toBeLessThan(drawn.indexOf("Rest mode"));
     });
 });
 

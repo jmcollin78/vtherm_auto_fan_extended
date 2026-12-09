@@ -55,17 +55,50 @@ export function thresholdFanMode(key: string): string {
     return isThresholdKey(key) ? key.slice(THRESHOLD_PREFIX.length) : key;
 }
 
-/** The group a field belongs to: thresholds stand apart from the feature's own settings. */
+/**
+ * The groups a field is drawn under.
+ *
+ * The three of them say what a key *is*, which is what decides where a user
+ * looks for it: the thresholds tune each `fan_mode`, the state of the feature is
+ * held by two entities of the thermostat, and the rest is the configuration the
+ * integration stores for itself.
+ */
 export const GROUP_THRESHOLDS = "group.thresholds";
+export const GROUP_CONTROL = "group.control";
 export const GROUP_GENERAL = "group.general";
+
+/** The keys that are the state of the feature, held by its own entities. */
+const CONTROL_KEYS: ReadonlySet<string> = new Set([FIELD_ENABLED, FIELD_REST_MODE]);
 
 /** The group a field key is drawn under. */
 export function groupOf(key: string): string {
-    return isThresholdKey(key) ? GROUP_THRESHOLDS : GROUP_GENERAL;
+    if (isThresholdKey(key)) {
+        return GROUP_THRESHOLDS;
+    }
+    return CONTROL_KEYS.has(key) ? GROUP_CONTROL : GROUP_GENERAL;
+}
+
+/**
+ * The rank of a field inside its group, for the groups whose order is not the
+ * order the integration serves.
+ *
+ * The integration writes the rest mode before the switch, but the switch is the
+ * one a user looks for first: it says whether the rest of the card has any
+ * effect. A rank keeps that order out of the transport.
+ */
+const FIELD_RANKS: Readonly<Record<string, number>> = {
+    [FIELD_ENABLED]: 0,
+    [FIELD_REST_MODE]: 1,
+};
+
+/** The rank of a field key inside its group; ties keep the served order. */
+export function rankOf(key: string): number {
+    return FIELD_RANKS[key] ?? 0;
 }
 
 /** The heading drawn above each group, in the order the card draws them. */
 export const GROUP_TITLES: Readonly<Record<string, MessageKey>> = {
+    [GROUP_CONTROL]: "config.group.control",
     [GROUP_THRESHOLDS]: "config.group.thresholds",
     [GROUP_GENERAL]: "config.group.general",
 };

@@ -24,10 +24,12 @@ import { errorCodeOf, readConfig, saveConfig } from "./config-api.js";
 import type { ConfigPayload, FieldPayload, SavePayload } from "./config-api.js";
 import { selectorFor } from "./fields.js";
 import {
+    GROUP_CONTROL,
     GROUP_TITLES,
     GROUP_THRESHOLDS,
     groupOf,
     isThresholdKey,
+    rankOf,
     thresholdFanMode,
 } from "./keys.js";
 import { t, translateOr } from "./translations.js";
@@ -118,8 +120,27 @@ export class AutoFanConfigCard extends AutoFanElement {
     }
 
     static override styles = css`
+        /* The section sits where a native configuration section sits: the same
+           margin around it, and a card of the same width. The dashboard adds no
+           frame around a plugin's contribution, so this element draws the
+           surface that a native section draws around its own. */
         :host {
             display: block;
+            box-sizing: border-box;
+            padding: 16px;
+            color: var(--primary-text-color);
+        }
+        /* The frame is a ha-card, as in the configuration sections of the
+           dashboard. An environment without ha-card still renders the children,
+           only without the frame. */
+        ha-card {
+            display: block;
+            max-width: 1240px;
+            background-color: var(--vtherm-surface, var(--card-background-color));
+            border: 1px solid var(--vtherm-border, var(--divider-color));
+            border-radius: var(--ha-card-border-radius, 12px);
+        }
+        .card-content {
             padding: 16px;
         }
         h2 {
@@ -223,14 +244,26 @@ export class AutoFanConfigCard extends AutoFanElement {
         }
         const payload = this._payload;
         if (payload === undefined) {
-            return html`<p class="empty">${t("config.loading")}</p>`;
+            return html`<ha-card>
+                <div class="card-content"><p class="empty">${t("config.loading")}</p></div>
+            </ha-card>`;
         }
         if (payload.fields.length === 0) {
-            return html`<p class="empty">${t("config.empty")}</p>`;
+            return html`<ha-card>
+                <div class="card-content"><p class="empty">${t("config.empty")}</p></div>
+            </ha-card>`;
         }
+        // The section draws its own frame, like the configuration sections of
+        // the dashboard: the dashboard adds no card around a plugin's
+        // contribution.
         return html`
-            <h2>${t("config.title")}</h2>
-            ${this._renderNotice()} ${this._renderGroups(payload)} ${this._renderActions(payload)}
+            <ha-card>
+                <div class="card-content">
+                    <h2>${t("config.title")}</h2>
+                    ${this._renderNotice()} ${this._renderGroups(payload)}
+                </div>
+                ${this._renderActions(payload)}
+            </ha-card>
         `;
     }
 
@@ -348,15 +381,16 @@ export class AutoFanConfigCard extends AutoFanElement {
 
     private _renderLoadError(): TemplateResult {
         return html`
-            <p class="notice error">${this._loadError}</p>
-            <div class="card-actions">
-                <button
-                    class="primary"
-                    @click=${() => void this._reload()}
-                >
-                    ${t("config.action.retry")}
-                </button>
-            </div>
+            <ha-card>
+                <div class="card-content">
+                    <p class="notice error">${this._loadError}</p>
+                </div>
+                <div class="card-actions">
+                    <button class="primary" @click=${() => void this._reload()}>
+                        ${t("config.action.retry")}
+                    </button>
+                </div>
+            </ha-card>
         `;
     }
 
@@ -373,7 +407,15 @@ export class AutoFanConfigCard extends AutoFanElement {
         return html`<p class="notice ${notice.kind}">${notice.text}</p>`;
     }
 
-    /** Draw the fields group by group, in the order the integration served them. */
+    /**
+     * Draw the fields group by group.
+     *
+     * The group order is the card's, not the transport's: the two entities that
+     * say whether the feature runs at all come first, then the thresholds that
+     * tune it, then the stored configuration. Inside a group a key of `rankOf`
+     * sorts before the others, so the switch precedes the rest mode the
+     * integration serves first.
+     */
     private _renderGroups(payload: ConfigPayload): TemplateResult {
         const groups = new Map<string, FieldPayload[]>();
         for (const field of payload.fields) {
@@ -385,10 +427,16 @@ export class AutoFanConfigCard extends AutoFanElement {
                 bucket.push(field);
             }
         }
-        const order = [GROUP_THRESHOLDS, ...groups.keys()].filter(
+        const order = [GROUP_CONTROL, GROUP_THRESHOLDS, ...groups.keys()].filter(
             (key, index, all) => groups.has(key) && all.indexOf(key) === index,
         );
-        return html`${order.map((key) => this._renderGroup(key, groups.get(key) ?? []))}`;
+        return html`${order.map((key) => {
+            const fields = groups.get(key) ?? [];
+            const ranked = fields
+                .slice()
+                .sort((left, right) => rankOf(left.key) - rankOf(right.key));
+            return this._renderGroup(key, ranked);
+        })}`;
     }
 
     private _renderGroup(key: string, fields: readonly FieldPayload[]): TemplateResult {

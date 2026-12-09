@@ -22,6 +22,8 @@ const THERMOSTAT_ID = "entry-1";
 /** The gap the widget paints as "1.5 °C", and the mode the regulation chose. */
 const PUBLISHED = {
     enabled: true,
+    current_temperature: 20,
+    target_temperature: 21.5,
     current_gap: 1.5,
     selected_fan_mode: "on_high",
     sent_fan_mode: "on_low",
@@ -106,6 +108,8 @@ describe("the auto fan widget", () => {
         const widget = await renderWidget(hass);
 
         expect(widget.shadowRoot?.textContent).toContain("Living room");
+        expect(rowText(widget, "Current temperature")).toBe("20.0");
+        expect(rowText(widget, "Target temperature")).toBe("21.5");
         expect(rowText(widget, "Gap")).toBe("1.5");
         expect(rowText(widget, "Selected mode")).toBe("on_high");
         expect(rowText(widget, "Sent mode")).toBe("on_low");
@@ -134,6 +138,8 @@ describe("the auto fan widget", () => {
         registerThermostat(hass);
         const widget = await renderWidget(hass);
 
+        expect(rowText(widget, "Current temperature")).toBe("20.0 °C");
+        expect(rowText(widget, "Target temperature")).toBe("21.5 °C");
         expect(rowText(widget, "Gap")).toBe("1.5 °C");
     });
 
@@ -173,7 +179,7 @@ describe("the auto fan widget", () => {
         expect(rowText(widget, "on_turbo")).toBe("2.5");
     });
 
-    it("tells an absent value from zero and from a participating threshold", async () => {
+    it("leaves out a fan mode whose threshold was never published", async () => {
         const hass = createFakeHass();
         registerThermostat(hass, {
             ...PUBLISHED,
@@ -181,20 +187,32 @@ describe("the auto fan widget", () => {
         });
         const widget = await renderWidget(hass);
 
-        const absent = cellOf(widget, "on_low");
-        const inactive = cellOf(widget, "off");
-        const active = cellOf(widget, "on_high");
-
-        // `null` was published: the number entity has no value yet.
-        expect(absent?.textContent?.trim()).toBe("—");
-        expect(absent?.classList.contains("missing")).toBe(true);
+        // A mode without a threshold cannot be selected, so it is not listed.
+        expect(rowText(widget, "on_low")).toBeUndefined();
+        expect(cellOf(widget, "on_low")).toBeUndefined();
         // `0` participates nowhere: it is inactive, not zero and not missing.
+        const inactive = cellOf(widget, "off");
         expect(inactive?.textContent?.trim()).toBe("inactive");
         expect(inactive?.classList.contains("inactive")).toBe(true);
         expect(inactive?.classList.contains("missing")).toBe(false);
         // A real threshold is just its number.
+        const active = cellOf(widget, "on_high");
         expect(active?.textContent?.trim()).toBe("1.2");
         expect(active?.className).toBe("value");
+    });
+
+    it("draws no thresholds table when no fan mode has a threshold", async () => {
+        const hass = createFakeHass();
+        registerThermostat(hass, {
+            ...PUBLISHED,
+            thresholds: { off: null, on_low: null },
+        });
+        const widget = await renderWidget(hass);
+
+        // The decision is still readable; only the table is gone.
+        expect(rowText(widget, "Gap")).toBe("1.5");
+        expect(rowText(widget, "off")).toBeUndefined();
+        expect(widget.shadowRoot?.textContent).not.toContain("Thresholds");
     });
 
     it("draws a decision whose values were never published as dashes", async () => {

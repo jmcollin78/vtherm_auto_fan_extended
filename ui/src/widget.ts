@@ -8,7 +8,10 @@
  *
  * The three kinds of emptiness are kept apart, as D2 requires:
  *
- * - an absent value is drawn as a dash, because the manager has not produced it;
+ * - an absent value is drawn as a dash, because the manager has not produced it
+ *   (except in the thresholds table, which lists no row at all for a `fan_mode`
+ *   whose threshold is unknown: there the emptiness is the absence of a mode,
+ *   not the absence of a number);
  * - a threshold of `0` is drawn as inactive, because the `fan_mode` does not
  *   participate;
  * - `false` is drawn as "no", because the feature is off.
@@ -25,6 +28,20 @@ import { t } from "./translations.js";
 
 /** The dash shown in place of a value that was never published. */
 const DASH = "—";
+
+/**
+ * The thresholds worth drawing: those a `fan_mode` was actually given.
+ *
+ * The order of the published record is kept, so the table still reads like the
+ * runtime lists its modes.
+ */
+function thresholdEntriesOf(
+    thresholds: Readonly<Record<string, number | undefined>>,
+): [string, number][] {
+    return Object.entries(thresholds).filter(
+        (entry): entry is [string, number] => entry[1] !== undefined,
+    );
+}
 
 /** Render the widget of a thermostat's auto fan decision. */
 export class AutoFanWidget extends AutoFanElement {
@@ -135,6 +152,18 @@ export class AutoFanWidget extends AutoFanElement {
             <table>
                 <tbody>
                     <tr>
+                        <th scope="row">${t("widget.current_temperature")}</th>
+                        <td class="value ${this._classOf(section.currentTemperature)}">
+                            ${this._renderTemperature(section.currentTemperature)}
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row">${t("widget.target_temperature")}</th>
+                        <td class="value ${this._classOf(section.targetTemperature)}">
+                            ${this._renderTemperature(section.targetTemperature)}
+                        </td>
+                    </tr>
+                    <tr>
                         <th scope="row">${t("widget.gap")}</th>
                         <td class="value ${this._classOf(section.currentGap)}">
                             ${this._renderGap(section.currentGap)}
@@ -166,12 +195,15 @@ export class AutoFanWidget extends AutoFanElement {
     /**
      * Draw the thresholds, in the order Python published them.
      *
+     * A `fan_mode` whose threshold is unknown is left out rather than drawn as a
+     * dash: a mode without a threshold never participates in the selection, so
+     * listing it would read as a mode the regulation may pick while it cannot.
      * A key this bundle does not know is drawn as it is rather than dropped: a
      * newer integration may publish a `fan_mode` that did not exist at build
      * time, and hiding it would make the dashboard disagree with the runtime.
      */
     private _renderThresholds(section: AutoFanSection): TemplateResult {
-        const entries = Object.entries(section.thresholds);
+        const entries = thresholdEntriesOf(section.thresholds);
         if (entries.length === 0) {
             return html``;
         }
@@ -192,20 +224,9 @@ export class AutoFanWidget extends AutoFanElement {
         `;
     }
 
-    private _renderThresholdRow(
-        fanMode: string,
-        value: number | undefined,
-    ): TemplateResult {
-        // Absent, inactive and participating are three different answers, so the
-        // three renderings must stay distinguishable.
-        if (value === undefined) {
-            return html`
-                <tr>
-                    <th scope="row">${fanMode}</th>
-                    <td class="value missing">${DASH}</td>
-                </tr>
-            `;
-        }
+    private _renderThresholdRow(fanMode: string, value: number): TemplateResult {
+        // Inactive and participating are two different answers, so the two
+        // renderings must stay distinguishable.
         if (value === 0) {
             return html`
                 <tr>
@@ -222,16 +243,20 @@ export class AutoFanWidget extends AutoFanElement {
         `;
     }
 
-    private _renderGap(gap: number | undefined): string {
-        if (gap === undefined) {
+    private _renderTemperature(value: number | undefined): string {
+        if (value === undefined) {
             return DASH;
         }
         const unit = this.hass?.config?.unit_system?.temperature;
-        const text = gap.toFixed(1);
+        const text = value.toFixed(1);
         return unit === undefined ? text : `${text} ${unit}`;
     }
 
-    private _classOf(gap: number | undefined): string {
-        return gap === undefined ? "missing" : "";
+    private _renderGap(gap: number | undefined): string {
+        return this._renderTemperature(gap);
+    }
+
+    private _classOf(value: number | undefined): string {
+        return value === undefined ? "missing" : "";
     }
 }

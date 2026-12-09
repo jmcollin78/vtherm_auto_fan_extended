@@ -17,6 +17,8 @@ export const en = {
     "widget.title": "Auto fan",
     "widget.disabled": "The auto fan is switched off.",
     "widget.waiting": "No evaluation yet.",
+    "widget.current_temperature": "Current temperature",
+    "widget.target_temperature": "Target temperature",
     "widget.gap": "Gap",
     "widget.selected": "Selected mode",
     "widget.sent": "Sent mode",
@@ -26,6 +28,7 @@ export const en = {
 
     "config.title": "Auto fan",
     "config.group.thresholds": "Thresholds",
+    "config.group.control": "Control",
     "config.group.general": "Settings",
     "config.threshold.label": "Threshold “{mode}”",
     "config.field.enabled": "Enable the auto fan",
@@ -54,6 +57,8 @@ export const fr = {
     "widget.title": "Ventilateur auto",
     "widget.disabled": "Le ventilateur auto est désactivé.",
     "widget.waiting": "Aucune évaluation pour l'instant.",
+    "widget.current_temperature": "Température actuelle",
+    "widget.target_temperature": "Température cible",
     "widget.gap": "Écart",
     "widget.selected": "Mode retenu",
     "widget.sent": "Mode envoyé",
@@ -63,6 +68,7 @@ export const fr = {
 
     "config.title": "Ventilateur auto",
     "config.group.thresholds": "Seuils",
+    "config.group.control": "Pilotage",
     "config.group.general": "Réglages",
     "config.threshold.label": "Seuil « {mode} »",
     "config.field.enabled": "Activer le ventilateur auto",

@@ -42,6 +42,28 @@ of the last tag (`0.1.2`), so this section describes what `0.2.0` adds.
 
 ### Changed
 
+- **The configuration card draws its own surface.** The dashboard inserts a
+  plugin's configuration contribution as-is: it adds no card around it, and no
+  action bar when `save_actions` is `"component"`. The card therefore draws the
+  frame a native configuration section draws — a `ha-card` with
+  `.card-content` and `.card-actions`, 1240 px wide, using the dashboard's
+  `--vtherm-surface` and `--vtherm-border` tokens with Home Assistant's own
+  variables as fallbacks — and now looks like the dashboard's other
+  configuration widgets instead of a bare block. The frame also covers the
+  loading, empty and read-failure states.
+- **The enable switch and the rest mode sit in their own section.** They are
+  entities, not stored configuration, so they left the "Settings" group for a
+  new "Control" section that opens the card, ahead of the thresholds, with the
+  switch first. The order is set by the card, not by the order the integration
+  serves the fields in.
+- **The widget now shows the current and target temperatures behind its gap.**
+  Both values use the same Home Assistant temperature unit and precision as the
+  displayed gap.
+- **The thresholds table of the widget lists only fan modes that have a
+  threshold.** A `fan_mode` published with `None` never participates in the
+  selection, so it gets no row; drawing it as a dash read like a mode the
+  regulation could pick while it cannot. A threshold of `0` is still drawn as
+  "inactive", and the table is not drawn at all when no fan mode has one.
 - **Thresholds are published per available fan mode.** A fan mode whose
   threshold entity is missing, or whose entity has no value yet, is reported as
   `None` rather than omitted or reported as `0`. `None` means unknown and never

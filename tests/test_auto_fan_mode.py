@@ -270,6 +270,8 @@ def test_section_is_published_before_any_evaluation() -> None:
     manager.post_init({})
 
     section = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION]  # noqa: SLF001
+    assert section["current_temperature"] is None
+    assert section["target_temperature"] is None
     assert section["current_gap"] is None
     assert section["selected_fan_mode"] is None
     assert section["sent_fan_mode"] is None
@@ -301,6 +303,8 @@ def test_section_published_without_attribute_dict_is_a_noop() -> None:
 #: Every key the dashboard may read from the section.
 SECTION_KEYS = {
     "enabled",
+    "current_temperature",
+    "target_temperature",
     "current_gap",
     "selected_fan_mode",
     "sent_fan_mode",
@@ -387,6 +391,8 @@ async def test_on_config_changed_refreshes_the_published_section() -> None:
     await manager.on_config_changed()
 
     section = runtime._attr_extra_state_attributes[ATTR_AUTO_FAN_SECTION]  # noqa: SLF001
+    assert section["current_temperature"] == 20.0
+    assert section["target_temperature"] == 23.0
     assert section["current_gap"] == 3.0
     assert section["selected_fan_mode"] == "on_high"
     assert section["sent_fan_mode"] == "on_high"

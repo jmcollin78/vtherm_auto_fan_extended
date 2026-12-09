@@ -62,6 +62,8 @@ class AutoFanFeatureManager:
         # The last fan_mode we sent to the underlying (to avoid resending).
         self._last_sent_fan_mode: str | None = None
         # Latest evaluated values, exposed as custom attributes.
+        self._last_current_temperature: float | None = None
+        self._last_target_temperature: float | None = None
         self._last_dtemp: float | None = None
         self._selected_fan_mode: str | None = None
         # fan_modes for which a threshold number has already been created.
@@ -133,6 +135,8 @@ class AutoFanFeatureManager:
         """
         return {
             "enabled": self._enabled(),
+            "current_temperature": self._last_current_temperature,
+            "target_temperature": self._last_target_temperature,
             "current_gap": self._last_dtemp,
             "selected_fan_mode": self._selected_fan_mode,
             "sent_fan_mode": self._last_sent_fan_mode,
@@ -316,6 +320,8 @@ class AutoFanFeatureManager:
             return False
 
         dtemp = target - current
+        self._last_current_temperature = current
+        self._last_target_temperature = target
         thresholds = self._current_thresholds()
         rest_mode = self._rest_mode()
         hvac_mode = self._vtherm.vtherm_hvac_mode
