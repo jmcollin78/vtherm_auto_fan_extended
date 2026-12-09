@@ -28,6 +28,7 @@ from custom_components.vtherm_auto_fan_extended.const import (
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     DATA_WEBSOCKET_REGISTERED,
+    ERR_INVALID_TYPE,
     ERR_OUT_OF_RANGE,
     THRESHOLD_STEP,
     WS_GET_CONFIG,
@@ -333,6 +334,28 @@ async def test_a_refused_save_writes_nothing(hass, hass_ws_client):
     )
 
     assert result["saved"] is False
+    assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
+
+
+async def test_an_empty_number_is_refused_by_name_and_writes_nothing(
+    hass, hass_ws_client
+):
+    """A cleared number box arrives as ``null`` and is refused, not ignored.
+
+    The card cannot send ``undefined``, because JSON drops a key whose value is
+    ``undefined`` and the integration would answer an empty batch with success.
+    It sends ``null`` instead, which this side must refuse by name.
+    """
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(client, {f"{FIELD_THRESHOLD_PREFIX}low": None})
+
+    assert result["saved"] is False
+    assert result["errors"] == {f"{FIELD_THRESHOLD_PREFIX}low": ERR_INVALID_TYPE}
     assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
 
 

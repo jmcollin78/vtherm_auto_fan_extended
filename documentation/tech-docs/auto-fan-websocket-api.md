@@ -325,7 +325,7 @@ contrôle », ce qui permet à la carte de placer le message au bon endroit.
 
 | Champ | Règle | Code en cas d'échec |
 | --- | --- | --- |
-| `threshold.<mode>` | Entier ou flottant, **jamais** un `bool` | `invalid_type` |
+| `threshold.<mode>` | Entier ou flottant, **jamais** un `bool` ni `null` | `invalid_type` |
 | `threshold.<mode>` | Ni `NaN` ni `±inf` | `out_of_range` |
 | `threshold.<mode>` | `0.0 <= valeur <= 10.0` | `out_of_range` |
 | `enabled` | `bool` strict | `invalid_type` |
@@ -336,6 +336,13 @@ contrôle », ce qui permet à la carte de placer le message au bon endroit.
 Le refus explicite de `bool` sur un seuil n'est pas de la coquetterie : `bool`
 est une sous-classe de `int` en Python, et `True` ne doit pas devenir un seuil
 d'un degré.
+
+**Une case vidée arrive en `null`, jamais en clé absente.** Le lot est transmis
+en JSON, qui supprime une clé dont la valeur est `undefined` : si la carte
+omettait la clé, le plugin recevrait un lot vide, le validerait sans erreur et
+répondrait `saved: true` sans rien écrire. La carte envoie donc `null`, et ce
+`null` est refusé par son nom. La règle vaut pour tous les champs, pas seulement
+les seuils (voir `test_an_empty_number_is_refused_by_name_and_writes_nothing`).
 
 ### 7.2 La règle des participants
 
@@ -422,7 +429,7 @@ qu'il n'ait rien écrit.
 
 ## 10. Couverture de test
 
-`tests/test_websocket_api.py` contient 16 tests, un par comportement asserté.
+`tests/test_websocket_api.py` contient 17 tests, un par comportement asserté.
 
 | Test | Comportement |
 | --- | --- |
@@ -438,6 +445,7 @@ qu'il n'ait rien écrit.
 | `test_save_reports_success_and_the_values_in_effect` | Succès : `saved: true`, valeurs relues |
 | `test_a_refused_save_is_a_result_not_a_transport_error` | Refus : `success` vrai, `saved: false`, codes par champ |
 | `test_a_refused_save_writes_nothing` | Un refus n'écrit aucune entité |
+| `test_an_empty_number_is_refused_by_name_and_writes_nothing` | Une case vidée (`null`) est refusée par son nom, sans écriture |
 | `test_a_non_administrator_cannot_read_the_configuration` | `unauthorized` en lecture |
 | `test_a_non_administrator_cannot_save_and_nothing_is_written` | `unauthorized` en écriture, aucune écriture |
 | `test_setting_up_twice_leaves_a_single_handler` | L'enregistrement est idempotent |

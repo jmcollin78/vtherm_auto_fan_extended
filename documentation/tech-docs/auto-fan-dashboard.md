@@ -363,6 +363,7 @@ Conséquences de conception, toutes vérifiables dans `ui/src/config-card.ts` :
 | Discard restaure l'état serveur | `_discard()` recopie les valeurs en vigueur et efface erreurs et avis |
 | Changer de thermostat recharge et jette le brouillon | `updated()` recharge quand `thermostatId` change |
 | Le bouton Save est désactivé sans thermostat | `canSave = dirty && !busy && payload.thermostat !== null` |
+| Une case vidée est refusée, pas ignorée | `coerce()` rend `null`, jamais `undefined` : une clé `undefined` disparaîtrait à la sérialisation JSON et le plugin répondrait `saved: true` sans rien écrire. `_changes` écarte en outre toute valeur `undefined` |
 
 L'ordre des boutons dans la barre d'action est : l'indicateur « modifications non
 enregistrées », puis **Discard**, puis **Save** en dernier (classe `primary`).

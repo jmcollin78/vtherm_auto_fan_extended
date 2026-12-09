@@ -59,6 +59,12 @@ of the last tag (`0.1.2`), so this section describes what `0.2.0` adds.
   the thermostat's own update hook at that point cannot reach a manager that is
   not registered yet, and reads attributes that are assigned only after the
   external managers load; the section is written in place instead.
+- Clearing a number box in the configuration card reported a save it had not
+  made. The emptied control produced `undefined`, which JSON drops, so the
+  integration received an empty batch, found nothing to refuse and answered
+  `saved: true` while writing nothing. The card now sends `null` for an empty
+  control, which the integration refuses by field, and the batch boundary
+  discards any remaining `undefined` value.
 
 ### Documentation
 

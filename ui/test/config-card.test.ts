@@ -135,7 +135,12 @@ function validate(
 
     for (const [key, value] of Object.entries(values)) {
         if (key.startsWith(THRESHOLD_PREFIX)) {
-            if (typeof value !== "number" || value < THRESHOLD_MIN || value > THRESHOLD_MAX) {
+            // `_check_threshold` refuses the type before the bounds, and so does this.
+            if (typeof value !== "number") {
+                errors[key] = "invalid_type";
+                continue;
+            }
+            if (value < THRESHOLD_MIN || value > THRESHOLD_MAX) {
                 errors[key] = "out_of_range";
                 continue;
             }
@@ -165,11 +170,16 @@ function validate(
 /** Install the fake integration on the `hass`. */
 function installServer(hass: FakeHass, server: Server): void {
     hass.setWebSocketHandler((message) => {
-        switch (message["type"]) {
+        // `FakeHass.callWS` hands the message over as an object, while the real
+        // client serialises it as JSON. A key whose value is `undefined` is
+        // dropped there, so it must be dropped here too, or a batch that the
+        // browser would send empty is seen as carrying the key.
+        const sent = JSON.parse(JSON.stringify(message)) as Record<string, unknown>;
+        switch (sent["type"]) {
             case WS_GET_CONFIG:
                 return payloadOf(server);
             case WS_SAVE_CONFIG: {
-                const values = (message["values"] ?? {}) as Record<string, unknown>;
+                const values = (sent["values"] ?? {}) as Record<string, unknown>;
                 server.batches.push(values);
                 const errors = validate(server, values);
                 if (Object.keys(errors).length > 0) {
@@ -442,6 +452,29 @@ describe("a refusal", () => {
         expect(selectorOf(card, thresholdLabel("on_high")).value).toBe(12);
         expect(selectorOf(card, "Rest mode").value).toBe("on_high");
         expect(buttonOf(card, "Save").disabled).toBe(false);
+    });
+
+    it("refuses a cleared number instead of reporting a save it did not make", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // Emptying a number box is a value the integration must answer, not a
+        // key that disappears from the batch.
+        selectorOf(card, thresholdLabel("on_low")).change("");
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toHaveLength(1);
+        // The key is on the wire, so the integration can refuse it by name.
+        expect(server.batches[0]).toEqual({ [`${THRESHOLD_PREFIX}on_low`]: null });
+        expect(server.writes).toBe(0);
+        expect(server.values[`${THRESHOLD_PREFIX}on_low`]).toBe(0.5);
+
+        const reason = fieldOf(card, thresholdLabel("on_low")).querySelector(".error");
+        expect(reason?.textContent?.trim()).toBe("This value has the wrong type.");
+        expect(textOf(card)).not.toContain("The configuration was saved.");
     });
 });
 

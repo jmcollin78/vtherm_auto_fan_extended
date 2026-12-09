@@ -64,17 +64,25 @@ function sameValue(left: unknown, right: unknown): boolean {
  * `ha-selector` reports the text of a number box as a string, and an emptied box
  * as `""`; both have to be normalised before the batch is compared to the loaded
  * values, or an untouched field would look dirty.
+ *
+ * A box that does not hold a number becomes `null`, never `undefined`: a batch is
+ * sent as JSON, where a key holding `undefined` is dropped, and the integration
+ * would then receive an empty batch, answer that it succeeded and leave the card
+ * showing a value it never wrote. `null` travels, so the integration refuses it
+ * by name and the refusal is shown next to the box that has to be corrected.
  */
 function coerce(field: FieldPayload, value: unknown): unknown {
     if (field.kind !== "number") {
-        return value;
+        // The same rule holds for every kind: what reaches the batch must
+        // survive JSON, so a control that reports nothing reports `null`.
+        return value === undefined ? null : value;
     }
     if (value === "" || value === undefined || value === null) {
-        return undefined;
+        return null;
     }
     const parsed = typeof value === "number" ? value : Number(value);
     if (!Number.isFinite(parsed)) {
-        return undefined;
+        return null;
     }
     return Number.isInteger(field.step) ? Math.round(parsed) : parsed;
 }
@@ -236,11 +244,19 @@ export class AutoFanConfigCard extends AutoFanElement {
         return this._payload?.values ?? {};
     }
 
-    /** The keys of the draft that differ from what was loaded. */
+    /**
+     * The keys of the draft that differ from what was loaded.
+     *
+     * This is the boundary the batch crosses to become JSON, so no value may
+     * leave as `undefined`: it would be dropped on the way and the integration
+     * would answer a shorter batch with a success. `coerce` already turns an
+     * empty control into `null`; this keeps that rule true for any field kind
+     * added later.
+     */
     private get _changes(): Record<string, unknown> {
         const changes: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(this._draft)) {
-            if (!sameValue(value, this._values[key])) {
+            if (value !== undefined && !sameValue(value, this._values[key])) {
                 changes[key] = value;
             }
         }
