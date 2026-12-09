@@ -33,6 +33,7 @@ from homeassistant.components.websocket_api.decorators import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.setup import async_setup_component
+from homeassistant.const import UnitOfTemperature
 from vtherm_api.log_collector import get_vtherm_logger
 
 from .config_store import (
@@ -46,12 +47,21 @@ from .const import (
     DATA_WEBSOCKET_REGISTERED,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_HYSTERESIS,
+    FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     FIELD_THRESHOLD_PREFIX,
+    HYSTERESIS_MAX_CELSIUS,
+    HYSTERESIS_MAX_FAHRENHEIT,
+    HYSTERESIS_MIN,
+    HYSTERESIS_STEP,
     KIND_BOOLEAN,
     KIND_NUMBER,
     KIND_SELECT,
     KIND_TEXT_LIST,
+    MIN_DELAY_MAX,
+    MIN_DELAY_MIN,
+    MIN_DELAY_STEP,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     THRESHOLD_STEP,
@@ -78,6 +88,35 @@ def _threshold_field(fan_mode: str, unit: str | None) -> dict[str, Any]:
     }
 
 
+def _hysteresis_field(unit: str | None) -> dict[str, Any]:
+    """Describe the hysteresis field, its maximum following the unit."""
+    max_value = (
+        HYSTERESIS_MAX_FAHRENHEIT
+        if unit == UnitOfTemperature.FAHRENHEIT
+        else HYSTERESIS_MAX_CELSIUS
+    )
+    return {
+        "key": FIELD_HYSTERESIS,
+        "kind": KIND_NUMBER,
+        "min": HYSTERESIS_MIN,
+        "max": max_value,
+        "step": HYSTERESIS_STEP,
+        "unit": unit,
+    }
+
+
+def _min_delay_field() -> dict[str, Any]:
+    """Describe the minimum delay field: minutes, so no temperature unit."""
+    return {
+        "key": FIELD_MIN_DELAY,
+        "kind": KIND_NUMBER,
+        "min": MIN_DELAY_MIN,
+        "max": MIN_DELAY_MAX,
+        "step": MIN_DELAY_STEP,
+        "unit": None,
+    }
+
+
 def _fields_payload(effective: EffectiveConfig, unit: str | None) -> list[dict[str, Any]]:
     """Describe every editable field of the configuration.
 
@@ -100,6 +139,8 @@ def _fields_payload(effective: EffectiveConfig, unit: str | None) -> list[dict[s
     )
     fields.append({"key": FIELD_ENABLED, "kind": KIND_BOOLEAN})
     fields.append({"key": FIELD_EXCLUSION_PATTERNS, "kind": KIND_TEXT_LIST})
+    fields.append(_hysteresis_field(unit))
+    fields.append(_min_delay_field())
     return fields
 
 

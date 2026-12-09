@@ -223,7 +223,7 @@ l'auto-fan n'affiche ni widget ni carte.
 ATTR_AUTO_FAN_SECTION = "auto_fan"
 ```
 
-La section contient toujours les huit mêmes clés, même avant la première
+La section contient toujours les douze mêmes clés, même avant la première
 évaluation — un consommateur peut donc distinguer « valeur inconnue » (`None`)
 de « clé absente » :
 
@@ -237,11 +237,29 @@ de « clé absente » :
 | `sent_fan_mode` | `str \| None` | Le `fan_mode` effectivement envoyé au climate sous-jacent |
 | `rest_mode` | `str \| None` | Le mode de repos appliqué quand aucun seuil n'est atteint |
 | `thresholds` | `dict[str, float \| None]` | Un seuil par `fan_mode` disponible |
+| `effective_hysteresis` | `float` | L'hystérésis effectivement appliquée, dans l'unité du thermostat |
+| `effective_min_delay` | `int \| float` | Le délai minimum effectivement appliqué, en minutes |
+| `withheld_fan_mode` | `str \| None` | Le `fan_mode` que le délai retient, `None` si rien n'est retenu |
+| `withheld_remaining_seconds` | `int \| None` | Le temps restant avant que ce mode puisse partir, `None` si rien n'est retenu |
 
 `thresholds` contient **une entrée par `fan_mode` disponible**, y compris pour
 un `fan_mode` dont l'entité `number` n'existe pas encore : la valeur est alors
 `None`. `None` signifie « inconnu » et n'active **jamais** le mode ; `0`
 signifie « inactif » et est une valeur parfaitement valide.
+
+`effective_hysteresis` et `effective_min_delay` sont des **valeurs**, pas des
+indicateurs : `0` veut dire « réglage neutralisé » et s'affiche comme `0`. Les
+deux valent la valeur par défaut tant que l'entité `number` correspondante n'a
+pas été restaurée — la valeur par défaut **est** la valeur effective, il n'y a
+donc pas de `None` à distinguer ici.
+
+`withheld_fan_mode` et `withheld_remaining_seconds` ne sont renseignés que
+lorsqu'un changement a été retenu par le délai minimum et n'est pas encore
+parti. Ils sont remis à `None` dès que le changement part, ou dès qu'une
+nouvelle évaluation revient sur le mode déjà appliqué : ils décrivent un
+changement **en attente**, jamais un changement passé. Le mode retenu est
+toujours celui que Python a décidé : le widget le rapporte, il ne le recalcule
+pas.
 
 La section est écrite directement dans `_attr_extra_state_attributes` du
 thermostat, à la fin de `post_init()` et à chaque changement de configuration.
@@ -292,14 +310,36 @@ Trois états du corps :
 | Auto-fan activé | La décision **et** le tableau des seuils |
 | Section absente | Le titre, le nom et « No evaluation yet. » (`widget.waiting`) |
 
-Le tableau de décision a quatre lignes :
+Le tableau de décision a neuf lignes possibles, dont une conditionnelle :
 
-| Libellé | Source |
-| --- | --- |
-| Gap | `current_gap` |
-| Selected mode | `selected_fan_mode` |
-| Sent mode | `sent_fan_mode` |
-| Rest mode | `rest_mode` |
+| Libellé | Source | Rendu |
+| --- | --- | --- |
+| Current temperature | `current_temperature` | `toFixed(1)` et l'unité de Home Assistant |
+| Target temperature | `target_temperature` | idem |
+| Gap | `current_gap` | idem |
+| Selected mode | `selected_fan_mode` | Le mode, ou `—` |
+| Sent mode | `sent_fan_mode` | Le mode, ou `—` |
+| Withheld mode | `withheld_fan_mode` | Le mode, puis ` (in N s)` si `withheld_remaining_seconds` est publié — **ligne omise** quand rien n'est retenu |
+| Rest mode | `rest_mode` | Le mode, ou `—` |
+| Hysteresis | `effective_hysteresis` | `toFixed(1)` et l'unité de Home Assistant |
+| Minimum delay | `effective_min_delay` | `N min`, ou `N.N min` si la valeur est fractionnaire |
+
+La ligne « Withheld mode » n'est **pas** à la place que la section publie : elle
+est dessinée juste après le mode envoyé, parce que les deux ne se lisent
+ensemble — le mode retenu est celui qui remplacera le mode envoyé. Les deux
+réglages suivent les modes sur lesquels ils agissent : l'hystérésis explique un
+maintien que le seul écart ne justifierait pas, le délai minimum explique un
+mode qui ne suit pas l'écart du tout.
+
+Quand rien n'est retenu, aucune ligne n'est dessinée — un tableau qui dirait
+« rien » serait du bruit sur une section qui ne retient jamais rien. Le mode
+retenu est toujours celui publié par Python : le widget le rapporte, il ne le
+dérive pas.
+
+Les deux réglages sont testés contre `undefined`, jamais contre la véracité :
+`0` est un réglage **neutralisé**, pas une valeur absente, et s'affiche donc
+`0.0` / `0 min`, sans la classe `missing`. Le `td` du mode retenu porte la
+classe `withheld`, jamais `missing` : dès que la ligne existe, le mode existe.
 
 Le tableau des seuils a une ligne par `fan_mode` **dont le seuil est connu**,
 avec deux rendus distincts pour la valeur :
@@ -316,10 +356,12 @@ dessiné du tout. La classe `missing` reste utilisée par le tableau de décisio
 où une valeur absente est bien un trou dans une liste fermée.
 
 La valeur d'un seuil n'est **pas** mise en forme : elle est rendue telle que
-publiée. Seul l'écart (`current_gap`) est formaté, avec `toFixed(1)` et l'unité
-de température de Home Assistant (`hass.config.unit_system.temperature`).
-L'unité affichée dans la carte de configuration, elle, vient du champ
-`unit` du message `config/get`, donc de Python.
+publiée. Dans le tableau de décision, en revanche, les trois températures, le
+gap et l'hystérésis sont formatés avec `toFixed(1)` et l'unité de température de
+Home Assistant (`hass.config.unit_system.temperature`) ; le délai minimum est
+rendu en minutes, sans décimale quand la valeur est entière et avec une
+décimale sinon. L'unité affichée dans la carte de configuration, elle, vient du
+champ `unit` du message `config/get`, donc de Python.
 
 ### 4.4 Le widget ne peut pas écrire
 
@@ -413,7 +455,12 @@ surface manque.
 La carte ne code aucune borne : elle reçoit la description de chaque champ
 (`key`, `kind`, `min`, `max`, `step`, `unit`, `options`) du message
 `config/get` et la traduit en définition de champ. Une borne changée en Python
-atteint donc la carte **sans reconstruire le bundle**.
+atteint donc la carte **sans reconstruire le bundle**. Une seule borne dépend de
+l'unité du thermostat, et elle est calculée côté Python par
+`_hysteresis_field(unit)` : le maximum de l'hystérésis vaut
+`HYSTERESIS_MAX_CELSIUS` (`2.0`) hors Fahrenheit et `HYSTERESIS_MAX_FAHRENHEIT`
+(`3.6`) sinon. Le maximum d'un seuil est `THRESHOLD_MAX` quelle que soit
+l'unité, et le délai minimum n'a pas d'unité de température du tout.
 
 Le regroupement en trois sections est fait côté carte :
 
@@ -421,7 +468,33 @@ Le regroupement en trois sections est fait côté carte :
 | --- | --- | --- |
 | `config.group.control` | `enabled`, `rest_mode` | En premier |
 | `config.group.thresholds` | Un champ par `threshold.<fan_mode>` | Après les entités |
-| `config.group.general` | `exclusion_patterns` | En dernier |
+| `config.group.general` | `exclusion_patterns`, `hysteresis`, `min_delay` | En dernier |
+
+Les deux nouveaux réglages tombent dans « Settings » sans que `ui/src/keys.ts`
+ait à les y placer : ils ne figurent ni dans `CONTROL_KEYS` ni dans `FIELD_RANKS`,
+donc `groupOf()` les rend au groupe général avec le rang `0`, comme
+`exclusion_patterns`. Comme ce dernier, ce ne sont pas des entités mais des
+valeurs stockées par l'intégration : la carte les dessine donc après les
+entités, avec les seuils entre les deux.
+
+Les bornes servies, selon l'unité du thermostat :
+
+| Champ | Celsius | Fahrenheit |
+| --- | --- | --- |
+| `hysteresis` | `0` – `2.0`, pas `0.1`, unité `°C` | `0` – `3.6`, pas `0.1`, unité `°F` |
+| `min_delay` | `0` – `60`, pas `1`, sans unité | `0` – `60`, pas `1`, sans unité |
+
+`min_delay` est en minutes : son champ ne porte **jamais** d'unité de
+température, même quand le thermostat est en Fahrenheit. La carte ne connaît ni
+`0.2`, ni `3.6`, ni `60` : elle ne fait que rendre ce que le message lui a
+donné. Vérifié par l'absence de toute borne littérale dans `ui/src`.
+
+L'unité du délai n'est donc pas dans le sélecteur mais dans son libellé :
+`config.field.min_delay` dit « Délai minimum entre deux changements (minutes) ».
+Le champ reste sans `unit`, ce que la carte ne peut pas compenser autrement, et
+le widget affiche déjà la valeur suffixée (`5 min`) : son libellé
+`widget.min_delay` reste donc « Délai minimum », sans quoi l'unité
+apparaîtrait deux fois.
 
 Les trois groupes disent ce qu'une clé **est** : le groupe de pilotage porte les
 deux entités qui disent si la fonction tourne, les seuils règlent chaque
@@ -438,7 +511,9 @@ ordre et le test le vérifie sur la charge réellement servie.
 
 Une valeur numérique est arrondie quand `step` est un entier
 (`Number.isInteger(field.step)`), pour éviter d'afficher `2.0000000001` sur un
-champ à pas de 1.
+champ à pas de 1. C'est le cas du délai minimum, dont le pas vaut `1` : sa
+valeur est donc toujours un entier. L'hystérésis a un pas de `0.1` et garde sa
+décimale.
 
 ### 5.5 Les textes
 
@@ -446,6 +521,11 @@ Tous les libellés passent par le catalogue de traductions du bundle
 (`ui/src/translations.ts`), en anglais et en français. Les codes d'erreur sont
 traduits via `error.<code>`, avec repli sur `error.unknown` pour un code
 inconnu. Aucun texte n'est donc à traduire côté tableau de bord.
+
+Les deux nouveaux champs n'ont demandé **aucun** texte dans la carte : leur
+libellé vient de `translateOr(\`config.field.${field.key}\`, ...)`, donc des clés
+`config.field.hysteresis` et `config.field.min_delay` ajoutées au catalogue. Un
+champ ajouté plus tard suit le même chemin sans toucher à `config-card.ts`.
 
 ---
 
@@ -521,6 +601,24 @@ Un lot qui, simultanément, exclut un `fan_mode` et fournit un seuil pour ce
 `fan_mode` est **refusé** (`out_of_range` sur `threshold.<mode>`). Sans ce
 contrôle, la valeur serait écrite dans une entité que le même enregistrement
 supprime juste après.
+
+### 7.2 Bornes des deux nouveaux réglages
+
+Les deux réglages sont validés côté Python, par `_check_hysteresis` et
+`_check_min_delay`, avec les mêmes règles que les seuils : un `bool` est refusé
+(`invalid_type`, il est un `int` en Python), `NaN` et l'infini aussi
+(`out_of_range`), puis la valeur doit tenir dans les bornes servies.
+
+Seule l'hystérésis dépend de l'unité : son maximum est `HYSTERESIS_MAX_CELSIUS`
+(`2.0`) hors Fahrenheit, `HYSTERESIS_MAX_FAHRENHEIT` (`3.6`) sinon. Le délai
+minimum ne connaît pas d'unité de température, sa borne est la même dans les
+deux cas (`0` – `60`).
+
+C'est la raison pour laquelle `EffectiveConfig` porte un champ `is_fahrenheit` :
+`validate_values(changes, effective)` ne reçoit pas `hass` et ne peut donc pas
+lire l'unité au moment du contrôle. Le champ est rempli par `resolve_effective`
+et vaut `False` par défaut, ce qui laisse la configuration valide en Celsius
+sans rien changer aux appelants existants.
 
 ---
 

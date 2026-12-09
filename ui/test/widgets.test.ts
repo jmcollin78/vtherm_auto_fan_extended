@@ -263,4 +263,75 @@ describe("the auto fan widget", () => {
         expect(widget.shadowRoot?.querySelectorAll("table")).toHaveLength(0);
         expect(widget.shadowRoot?.textContent?.trim()).toBe("");
     });
+
+    it("reports the two settings and the change the delay is holding back", async () => {
+        const hass = createFakeHass();
+        registerThermostat(hass, {
+            ...PUBLISHED,
+            effective_hysteresis: 0.2,
+            effective_min_delay: 5,
+            withheld_fan_mode: "on_high",
+            withheld_remaining_seconds: 137,
+        });
+        const widget = await renderWidget(hass);
+
+        // The hysteresis is a temperature delta: it carries the unit too.
+        expect(rowText(widget, "Hysteresis")).toBe("0.2");
+        expect(rowText(widget, "Minimum delay")).toBe("5 min");
+        // The withheld mode is shown next to the applied one, so that a mode
+        // that does not follow the gap is explained rather than looking broken.
+        expect(rowText(widget, "Sent mode")).toBe("on_low");
+        expect(rowText(widget, "Withheld mode")).toBe("on_high (in 137 s)");
+        // Reported, never recomputed: the gap suggests nothing extra here.
+        expect(rowText(widget, "Selected mode")).toBe("on_high");
+    });
+
+    it("keeps a zero hysteresis and a zero delay, which are settings", async () => {
+        const hass = createFakeHass();
+        registerThermostat(hass, {
+            ...PUBLISHED,
+            effective_hysteresis: 0,
+            effective_min_delay: 0,
+        });
+        const widget = await renderWidget(hass);
+
+        // `0` switches a setting off; it is a value, not a missing one.
+        expect(rowText(widget, "Hysteresis")).toBe("0.0");
+        expect(cellOf(widget, "Hysteresis")?.classList.contains("missing")).toBe(
+            false,
+        );
+        expect(rowText(widget, "Minimum delay")).toBe("0 min");
+        expect(
+            cellOf(widget, "Minimum delay")?.classList.contains("missing"),
+        ).toBe(false);
+    });
+
+    it("draws no withheld row when nothing is withheld", async () => {
+        const hass = createFakeHass();
+        registerThermostat(hass, PUBLISHED);
+        const widget = await renderWidget(hass);
+
+        expect(rowText(widget, "Withheld mode")).toBeUndefined();
+        // The settings that were never published are missing, not zero.
+        expect(rowText(widget, "Hysteresis")).toBe("—");
+        expect(rowText(widget, "Minimum delay")).toBe("—");
+        expect(cellOf(widget, "Minimum delay")?.classList.contains("missing")).toBe(
+            true,
+        );
+    });
+
+    it("shows a withheld mode it cannot time, without inventing a wait", async () => {
+        const hass = createFakeHass();
+        registerThermostat(hass, {
+            ...PUBLISHED,
+            withheld_fan_mode: "off",
+            withheld_remaining_seconds: null,
+        });
+        const widget = await renderWidget(hass);
+
+        // A clock the manager could not read leaves the wait unknown: the mode
+        // is still the explanation, so it is drawn alone.
+        expect(rowText(widget, "Withheld mode")).toBe("off");
+        expect(rowText(widget, "Withheld mode")).not.toContain("s)");
+    });
 });

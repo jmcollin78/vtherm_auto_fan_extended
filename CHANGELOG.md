@@ -39,6 +39,35 @@ of the last tag (`0.1.2`), so this section describes the first stable release.
 - **`auto_fan` attribute section** published on the thermostat entity, so the
   widget reads one self-contained structure instead of assembling the state from
   several entities.
+- **Configurable hysteresis.** A new `Auto fan hysteresis` number per thermostat
+  holds the previously applied fan mode inside a release-only band, so a gap
+  hovering on a threshold no longer switches the fan back and forth. A rise is
+  still decided by the thresholds alone; only a drop is held, until the gap falls
+  the hysteresis below the applied mode's own threshold. Defaults to `0.2 °C`
+  (`0.4 °F`), from `0` to `2 °C` (`3.6 °F`) in `0.1` steps, and restores across
+  restarts. `0` is an exact no-op: the selection is then bit-for-bit the one
+  without the band.
+- **Minimum delay between two fan mode changes.** A new `Auto fan minimum delay`
+  number, in minutes, holds a change that comes too soon after the previous one.
+  While it is held nothing is written at all — no fan mode sent, no event log, no
+  sensor update, no stored pending mode — and only the read model reports the
+  held mode and the remaining wait. Defaults to `1` minute, from `0` to `60`, and
+  restores across restarts. `0` is an exact no-op, and the heating/cooling
+  coherence guard is never delayed: a reversal is always applied at once.
+- **Gap computed from the smoothed temperature.** The delta is now measured from
+  the thermostat's smoothed temperature (`ema_temperature`) when it publishes
+  one, falling back to the raw current temperature otherwise. The value actually
+  used is the one reported in the section, so a gap that no longer follows the
+  raw sensor can be explained.
+- **The `auto_fan` section gained four keys** — `effective_hysteresis`,
+  `effective_min_delay`, `withheld_fan_mode` and `withheld_remaining_seconds` —
+  and the widget and the configuration card render them. Both settings are served
+  with their bounds and their unit, so the card never restates a limit of its own.
+
+**Known limitation when combining both settings.** A rise that the minimum delay
+blocks can afterwards be prevented by the hysteresis: by the time the delay
+elapses, the applied mode may have re-entered its release band and the rise is
+never applied. Keep one of the two settings at `0` when this matters.
 
 ### Changed
 

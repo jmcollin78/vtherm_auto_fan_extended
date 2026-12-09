@@ -60,6 +60,25 @@ DEFAULT_THRESHOLD_END_CELSIUS = 3.0
 DEFAULT_THRESHOLD_START_FAHRENHEIT = 2.0
 DEFAULT_THRESHOLD_END_FAHRENHEIT = 6.0
 
+#: Release-only hysteresis band (temperature), by temperature unit. A rise is
+#: still decided by the thresholds alone; a fall is held until the gap drops
+#: this far below the threshold of the fan_mode currently applied. ``0``
+#: reproduces the plain threshold behaviour exactly.
+DEFAULT_HYSTERESIS_CELSIUS = 0.2
+DEFAULT_HYSTERESIS_FAHRENHEIT = 0.4
+HYSTERESIS_MIN = 0.0
+HYSTERESIS_MAX_CELSIUS = 2.0
+HYSTERESIS_MAX_FAHRENHEIT = 3.6
+HYSTERESIS_STEP = 0.1
+
+#: Minimum delay between two fan_mode changes (minutes). While it is not
+#: elapsed a change is withheld: nothing is sent and nothing is stored. The
+#: heating/cooling coherence guard bypasses it. ``0`` disables it.
+DEFAULT_MIN_DELAY_MINUTES = 1
+MIN_DELAY_MIN = 0
+MIN_DELAY_MAX = 60
+MIN_DELAY_STEP = 1
+
 #: Fan modes that never participate as an activation speed are detected with
 #: regular-expression patterns matched with ``re.fullmatch`` (case-insensitive).
 #: A fixed string matches only that exact fan_mode; use wildcards for a partial
@@ -120,6 +139,8 @@ DEFAULT_AUTO_FAN_ENABLED = True
 
 #: Entity unique_id / object_id building blocks.
 ENTITY_THRESHOLD_PREFIX = "fan_mode_threshold"
+ENTITY_HYSTERESIS = "auto_fan_hysteresis"
+ENTITY_MIN_DELAY = "auto_fan_min_delay"
 ENTITY_REST_MODE_SUFFIX = "auto_fan_rest_mode"
 ENTITY_ENABLE_SUFFIX = "auto_fan_enable"
 ENTITY_CURRENT_FAN_MODE_SUFFIX = "auto_fan_current_fan_mode"
@@ -199,6 +220,8 @@ ERR_INVALID_REGEX = "invalid_regex"
 FIELD_ENABLED = "enabled"
 FIELD_REST_MODE = "rest_mode"
 FIELD_EXCLUSION_PATTERNS = "exclusion_patterns"
+FIELD_HYSTERESIS = "hysteresis"
+FIELD_MIN_DELAY = "min_delay"
 
 #: Threshold keys are built per fan_mode, so a threshold appears and disappears
 #: with the fan_mode it belongs to.

@@ -125,8 +125,10 @@ cible inconnue n'est **pas** une erreur : elle est renvoyée telle quelle, avec
 | `rest_mode` | `str \| null` | L'option courante du `select`, si elle fait toujours partie des `fan_mode` ; sinon `compute_default_rest_mode(...)` |
 | `threshold.<fan_mode>` | `float \| null` | `native_value` de l'entité `number`, `float(...)` ou `null` |
 | `exclusion_patterns` | `list[str]` | Les motifs stockés dans `entry.data`, ou `DEFAULT_EXCLUSION_PATTERNS` sans entrée |
+| `hysteresis` | `float` | `native_value` de l'entité `number`, ou `DEFAULT_HYSTERESIS_CELSIUS` / `DEFAULT_HYSTERESIS_FAHRENHEIT` selon l'unité si elle n'existe pas |
+| `min_delay` | `int` | `native_value` de l'entité `number`, ou `DEFAULT_MIN_DELAY_MINUTES` si elle n'existe pas |
 
-Deux distinctions importantes, chacune couverte par un test :
+Trois distinctions importantes, chacune couverte par un test :
 
 - **`null` n'est pas `0`.** Une entité de seuil qui existe mais n'a pas encore
   de valeur est rapportée `null`. `0` est une valeur parfaitement valide — un
@@ -134,6 +136,10 @@ Deux distinctions importantes, chacune couverte par un test :
 - **Une clé absente n'est pas `null`.** Un `fan_mode` dont l'entité `number`
   n'existe pas ne produit **aucune** clé `threshold.<mode>`. C'est ce qui
   garantit que `fields` ne propose jamais un seuil sans entité derrière.
+- **Les deux réglages globaux, eux, sont toujours présents.** Ils ne dépendent
+  d'aucun `fan_mode` : `hysteresis` et `min_delay` sont servis même sans entité
+  derrière, avec la valeur par défaut. Un défaut plutôt qu'une absence, parce
+  qu'un `null` obligerait chaque lecteur à connaître la règle de repli.
 
 Pour une cible inconnue, `values` vaut exactement :
 
@@ -142,10 +148,15 @@ Pour une cible inconnue, `values` vaut exactement :
     "enabled": True,
     "rest_mode": None,
     "exclusion_patterns": [...],
+    "hysteresis": 0.2,
+    "min_delay": 1,
 }
 ```
 
-soit aucune clé `threshold.*` et `entry_id: null`.
+soit aucune clé `threshold.*` et `entry_id: null`. Les deux réglages qui ne
+dépendent d'aucun `fan_mode` restent servis : le formulaire de la carte est
+complet même avant qu'une entité n'existe, et une valeur enregistrée pour une
+cible inconnue est refusée par son nom plutôt que silencieusement ignorée.
 
 ### 3.4 Ordre de `fields`
 
@@ -155,10 +166,12 @@ soit aucune clé `threshold.*` et `entry_id: null`.
    `values` ;
 2. `rest_mode` ;
 3. `enabled` ;
-4. `exclusion_patterns`.
+4. `exclusion_patterns` ;
+5. `hysteresis` ;
+6. `min_delay`.
 
 L'ensemble des clés de `fields` est donc **égal** à l'ensemble des clés de
-`values`, mais **l'ordre diffère** : les seuils d'abord, puis les trois réglages
+`values`, mais **l'ordre diffère** : les seuils d'abord, puis les cinq réglages
 généraux. C'est ce qu'affirme
 `test_fields_describe_one_control_per_value` (égalité d'ensembles), et non une
 égalité de séquences.
@@ -279,12 +292,61 @@ manager, les entités `number` présentes sont la seule évidence disponible, et
 une liste vide vaut mieux qu'une liste devinée. La carte n'a donc aucune liste
 en dur.
 
-### 5.3 Les deux champs simples
+### 5.3 Les champs simples
 
 ```python
 {"key": "enabled", "kind": "boolean"}
 {"key": "exclusion_patterns", "kind": "text_list"}
 ```
+
+### 5.4 Le champ d'hystérésis
+
+```python
+{
+    "key": "hysteresis",
+    "kind": "number",
+    "min": HYSTERESIS_MIN,            # 0.0
+    "max": HYSTERESIS_MAX_CELSIUS,    # 2.0, ou HYSTERESIS_MAX_FAHRENHEIT (3.6)
+    "step": HYSTERESIS_STEP,          # 0.1
+    "unit": <unité de température de HA>,
+}
+```
+
+Le maximum **suit l'unité** : `3.6` en Fahrenheit, `2.0` sinon. Un même nombre de
+degrés d'écart ne représente pas la même sensibilité selon l'unité, et une borne
+haute unique obligerait soit à brider les utilisateurs en Celsius, soit à laisser
+passer en Fahrenheit des bandes absurdes. Le choix se fait dans
+`_hysteresis_field(unit)`, à partir de l'unité déjà lue pour les seuils.
+
+Comme pour les seuils, les bornes viennent de `const.py` et sont **les mêmes** que
+celles que déclare l'entité `number`, donc une valeur acceptée par la validation
+est une valeur que l'entité accepte. Couvert par
+`test_hysteresis_field_carries_the_celsius_bounds` et
+`test_hysteresis_field_carries_the_fahrenheit_bounds`.
+
+### 5.5 Le champ de délai minimum
+
+```python
+{
+    "key": "min_delay",
+    "kind": "number",
+    "min": MIN_DELAY_MIN,   # 0
+    "max": MIN_DELAY_MAX,   # 60
+    "step": MIN_DELAY_STEP, # 1
+    "unit": None,
+}
+```
+
+`unit` vaut **`null`** et non l'unité de température : le délai se compte en
+minutes, une unité qui ne dépend pas de `hass.config.units`. Servir `°C` sur un
+délai ferait afficher « 5 °C » par une carte qui lit `unit` sans le comprendre.
+Couvert par `test_min_delay_field_is_unitless_and_in_minutes`.
+
+Les deux champs sont servis pour **toutes** les cibles, y compris une cible
+inconnue : le formulaire reste complet même quand aucune entité n'existe encore,
+et la validation refuse alors par son nom. C'est ce qu'affirme
+`test_values_are_the_six_editable_settings` et la mise à jour de
+`test_unknown_thermostat_answers_no_entry_and_no_values`.
 
 ---
 
@@ -332,6 +394,25 @@ contrôle », ce qui permet à la carte de placer le message au bon endroit.
 | `rest_mode` | `str` appartenant à `fan_modes` | `out_of_range` |
 | `exclusion_patterns` | `list` de `str` | `invalid_type` |
 | `exclusion_patterns` | Chaque motif compile | `invalid_regex` |
+| `hysteresis` | Entier ou flottant, **jamais** un `bool` ni `null` | `invalid_type` |
+| `hysteresis` | Ni `NaN` ni `±inf` | `out_of_range` |
+| `hysteresis` | `0.0 <= valeur <= 2.0` en Celsius, `0.0 <= valeur <= 3.6` en Fahrenheit | `out_of_range` |
+| `min_delay` | Entier ou flottant, **jamais** un `bool` ni `null` | `invalid_type` |
+| `min_delay` | Ni `NaN` ni `±inf` | `out_of_range` |
+| `min_delay` | `0 <= valeur <= 60` | `out_of_range` |
+
+La borne de l'hystérésis est **la seule règle dépendante de l'unité**. Elle est
+donc évaluée avec l'unité en vigueur, et non contre une constante unique :
+`_check_hysteresis(value, is_fahrenheit)` reçoit le drapeau porté par
+`EffectiveConfig`. C'est la raison d'être du champ `is_fahrenheit` de cette
+dataclass : `validate_values(changes, effective)` ne reçoit pas `hass` et n'a donc
+aucun autre moyen de lire `hass.config.units.temperature_unit`.
+
+Les deux nouveaux champs partagent la règle de forme des seuils — refus explicite
+de `bool`, refus de `NaN` et de `±inf` — parce qu'ils sont écrits par le même
+`_publish()` sur des entités `number` de même nature. `min_delay` accepte un
+flottant (`5.0` passe) mais `_min_delay_value()` le relit en `int` : l'entité est
+un `number` à pas de `1`, et `5.7` y devient `5`.
 
 Le refus explicite de `bool` sur un seuil n'est pas de la coquetterie : `bool`
 est une sous-classe de `int` en Python, et `True` ne doit pas devenir un seuil
@@ -429,19 +510,19 @@ qu'il n'ait rien écrit.
 
 ## 10. Couverture de test
 
-`tests/test_websocket_api.py` contient 17 tests, un par comportement asserté.
+`tests/test_websocket_api.py` contient 21 tests, un par comportement asserté.
 
 | Test | Comportement |
 | --- | --- |
 | `test_get_returns_the_thermostat_and_its_entry` | La réponse nomme le thermostat et son entrée |
-| `test_values_are_the_four_editable_settings` | Les quatre réglages éditables sont présents, par clé |
+| `test_values_are_the_six_editable_settings` | Les six réglages éditables sont présents, par clé |
 | `test_threshold_entity_absent_from_the_answer_when_missing` | Un `fan_mode` sans entité ne produit pas de clé |
 | `test_none_value_is_reported_as_none_not_zero` | Une entité sans valeur reste `null` |
 | `test_fields_describe_one_control_per_value` | Autant de champs que de valeurs, clés égales |
 | `test_threshold_field_carries_the_python_bounds` | `min`, `max`, `step` viennent des constantes |
-| `test_rest_mode_field_offers_the_fan_modes_present` | `options` = les `fan_mode` présents ; `kind` des trois autres champs |
+| `test_rest_mode_field_offers_the_fan_modes_present` | `options` = les `fan_mode` présents ; `kind` de `enabled` et `exclusion_patterns` |
 | `test_omitted_thermostat_resolves_the_only_configured_target` | Cible omise + une seule cible configurée ⇒ résolue |
-| `test_unknown_thermostat_answers_no_entry_and_no_values` | Cible inconnue ⇒ `entry_id: null`, pas de `threshold.*` |
+| `test_unknown_thermostat_answers_no_entry_and_no_values` | Cible inconnue ⇒ `entry_id: null`, mais les six valeurs restent servies |
 | `test_save_reports_success_and_the_values_in_effect` | Succès : `saved: true`, valeurs relues |
 | `test_a_refused_save_is_a_result_not_a_transport_error` | Refus : `success` vrai, `saved: false`, codes par champ |
 | `test_a_refused_save_writes_nothing` | Un refus n'écrit aucune entité |
@@ -450,6 +531,15 @@ qu'il n'ait rien écrit.
 | `test_a_non_administrator_cannot_save_and_nothing_is_written` | `unauthorized` en écriture, aucune écriture |
 | `test_setting_up_twice_leaves_a_single_handler` | L'enregistrement est idempotent |
 | `test_unregistering_removes_both_commands_once` | Le retrait enlève bien les deux commandes |
+| `test_hysteresis_field_carries_the_celsius_bounds` | `min` `0.0`, `max` `2.0`, `step` `0.1`, `unit` en Celsius |
+| `test_hysteresis_field_carries_the_fahrenheit_bounds` | Sous `US_CUSTOMARY_SYSTEM` : `max` `3.6`, `unit` en Fahrenheit |
+| `test_min_delay_field_is_unitless_and_in_minutes` | `min` `0`, `max` `60`, `step` `1`, `unit` à `null` |
+| `test_the_settings_save_through_the_same_batch` | `hysteresis` et `min_delay` s'enregistrent dans le lot des seuils |
+
+Les quatre derniers tests sont ceux de la livraison de l'hystérésis et du délai
+minimum. Le test Fahrenheit bascule `hass.config.units` sur
+`US_CUSTOMARY_SYSTEM` : c'est la seule façon de vérifier que la borne suit
+l'unité sans dépendre d'une machine configurée en Fahrenheit.
 
 ---
 
@@ -476,14 +566,18 @@ Réponse (extrait) :
       "rest_mode": "low",
       "threshold.low": 1.5,
       "threshold.high": 3.0,
-      "exclusion_patterns": ["off", "^auto$"]
+      "exclusion_patterns": ["off", "^auto$"],
+      "hysteresis": 0.2,
+      "min_delay": 1
     },
     "fields": [
       {"key": "threshold.low", "kind": "number", "min": 0.0, "max": 10.0, "step": 0.1, "unit": "°C"},
       {"key": "threshold.high", "kind": "number", "min": 0.0, "max": 10.0, "step": 0.1, "unit": "°C"},
       {"key": "rest_mode", "kind": "select", "options": ["low", "medium", "high"]},
       {"key": "enabled", "kind": "boolean"},
-      {"key": "exclusion_patterns", "kind": "text_list"}
+      {"key": "exclusion_patterns", "kind": "text_list"},
+      {"key": "hysteresis", "kind": "number", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "°C"},
+      {"key": "min_delay", "kind": "number", "min": 0, "max": 60, "step": 1, "unit": null}
     ]
   }
 }

@@ -54,5 +54,15 @@ def entities_registry(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
 def entity_bucket(hass: HomeAssistant, unique_id: str) -> dict[str, Any]:
     """Return the entity bucket for a VTherm unique_id, creating it if needed."""
     return entities_registry(hass).setdefault(
-        unique_id, {"numbers": {}, "select": None, "switch": None, "sensor": None}
+        unique_id,
+        {
+            "numbers": {},
+            "select": None,
+            "switch": None,
+            "sensor": None,
+            # Settings that are not tied to a fan_mode: they get their own
+            # slot so they never appear in the fan_mode -> threshold map.
+            "hysteresis": None,
+            "min_delay": None,
+        },
     )

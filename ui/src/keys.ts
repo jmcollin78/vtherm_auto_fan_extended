@@ -35,6 +35,12 @@ export const FIELD_REST_MODE = "rest_mode";
 /** The key of the exclusion patterns, as in `const.FIELD_EXCLUSION_PATTERNS`. */
 export const FIELD_EXCLUSION_PATTERNS = "exclusion_patterns";
 
+/** The key of the release hysteresis, as in `const.FIELD_HYSTERESIS`. */
+export const FIELD_HYSTERESIS = "hysteresis";
+
+/** The key of the minimum delay between changes, as in `const.FIELD_MIN_DELAY`. */
+export const FIELD_MIN_DELAY = "min_delay";
+
 /** The kinds the plugin serves for an editable field, as in the `const.KIND_*` values. */
 export const KIND_NUMBER = "number";
 export const KIND_SELECT = "select";

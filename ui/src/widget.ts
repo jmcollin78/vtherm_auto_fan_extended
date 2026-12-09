@@ -147,6 +147,20 @@ export class AutoFanWidget extends AutoFanElement {
         return html`${this._renderDecision(section)}${thresholds}`;
     }
 
+    /**
+     * Draw the decision in the order the Python section publishes it.
+     *
+     * One exception, asked for by the specification: the withheld change is drawn
+     * right after the applied mode rather than at the end of the section, because
+     * the two only read together.
+     *
+     * The two settings follow the modes they act on: the hysteresis explains a
+     * rise that the gap alone would have made, the minimum delay explains a mode
+     * that does not follow the gap at all. Both are what Python published, never
+     * a value read back from an entity, so the table says what the last decision
+     * used. `0` is a setting switched off, so both are tested against
+     * `undefined`, never against truth.
+     */
     private _renderDecision(section: AutoFanSection): TemplateResult {
         return html`
             <table>
@@ -181,14 +195,54 @@ export class AutoFanWidget extends AutoFanElement {
                             ${section.sentFanMode ?? DASH}
                         </td>
                     </tr>
+                    ${this._renderWithheld(section)}
                     <tr>
                         <th scope="row">${t("widget.rest")}</th>
                         <td class="value ${section.restMode === undefined ? "missing" : ""}">
                             ${section.restMode ?? DASH}
                         </td>
                     </tr>
+                    <tr>
+                        <th scope="row">${t("widget.hysteresis")}</th>
+                        <td class="value ${this._classOf(section.effectiveHysteresis)}">
+                            ${this._renderHysteresis(section.effectiveHysteresis)}
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row">${t("widget.min_delay")}</th>
+                        <td class="value ${this._classOf(section.effectiveMinDelay)}">
+                            ${this._renderMinDelay(section.effectiveMinDelay)}
+                        </td>
+                    </tr>
                 </tbody>
             </table>
+        `;
+    }
+
+    /**
+     * Draw the change the minimum delay is holding back, next to the one applied.
+     *
+     * Nothing is drawn when no change is withheld: a row saying so would be noise
+     * on a section that never withholds. The wait is only drawn when Python
+     * published it, so a delay the manager could not time shows the mode alone.
+     *
+     * The withheld mode is whatever Python published, never a mode derived here:
+     * the widget reports the decision, it does not take it.
+     */
+    private _renderWithheld(section: AutoFanSection): TemplateResult | string {
+        if (section.withheldFanMode === undefined) {
+            return "";
+        }
+        const wait = section.withheldRemainingSeconds;
+        return html`
+            <tr>
+                <th scope="row">${t("widget.withheld")}</th>
+                <td class="value withheld">
+                    ${section.withheldFanMode}${wait === undefined
+                        ? ""
+                        : ` (${this._renderSeconds(wait)})`}
+                </td>
+            </tr>
         `;
     }
 
@@ -254,6 +308,34 @@ export class AutoFanWidget extends AutoFanElement {
 
     private _renderGap(gap: number | undefined): string {
         return this._renderTemperature(gap);
+    }
+
+    /**
+     * Draw the hysteresis, in the temperature unit of the thermostat.
+     *
+     * The same precision as the temperatures it is subtracted from, so the value
+     * the widget shows is the one the selection used.
+     */
+    private _renderHysteresis(value: number | undefined): string {
+        return this._renderTemperature(value);
+    }
+
+    /**
+     * Draw the minimum delay, in minutes.
+     *
+     * Python publishes it as a number, so it may hold a fractional minute; the
+     * trailing zeros are dropped rather than printed as a time the manager does
+     * not use.
+     */
+    private _renderMinDelay(value: number | undefined): string {
+        if (value === undefined) {
+            return DASH;
+        }
+        return `${Number.isInteger(value) ? value : value.toFixed(1)} min`;
+    }
+
+    private _renderSeconds(value: number): string {
+        return t("widget.withheld_wait", { seconds: String(value) });
     }
 
     private _classOf(value: number | undefined): string {

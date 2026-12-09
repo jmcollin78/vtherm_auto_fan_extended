@@ -77,6 +77,16 @@ def _register(
     return number_adder, select_adder, switch_adder, sensor_adder
 
 
+def _thresholds(numbers: list) -> list:
+    """Return the fan_mode threshold numbers, excluding the settings ones."""
+    return [entity for entity in numbers if hasattr(entity, "_fan_mode")]
+
+
+def _settings(numbers: list) -> list:
+    """Return the per-VTherm settings numbers (hysteresis, minimum delay)."""
+    return [entity for entity in numbers if not hasattr(entity, "_fan_mode")]
+
+
 def test_ensure_entities_creates_all() -> None:
     """Only participant fan_modes get a threshold number; excluded ones do not."""
     hass = FakeHass()
@@ -92,10 +102,15 @@ def test_ensure_entities_creates_all() -> None:
     assert len(switch_adder.entities) == 1
     assert len(select_adder.entities) == 1
     assert len(sensor_adder.entities) == 1
+    # The two settings numbers exist regardless of the fan modes.
+    assert len(_settings(number_adder.entities)) == 2
     # auto_low, auto_high and off are excluded by the default patterns.
-    assert len(number_adder.entities) == 2
+    assert len(_thresholds(number_adder.entities)) == 2
 
-    values = {e._fan_mode: e.native_value for e in number_adder.entities}  # noqa: SLF001
+    values = {
+        e._fan_mode: e.native_value  # noqa: SLF001
+        for e in _thresholds(number_adder.entities)
+    }
     assert values == {"on_low": 1.0, "on_high": 3.0}
 
 
@@ -112,7 +127,8 @@ def test_ensure_entities_is_idempotent() -> None:
     assert len(switch_adder.entities) == 1
     assert len(select_adder.entities) == 1
     # off is excluded -> only low and high.
-    assert len(number_adder.entities) == 2
+    assert len(_thresholds(number_adder.entities)) == 2
+    assert len(_settings(number_adder.entities)) == 2
 
 
 def test_ensure_entities_creates_number_for_new_fan_mode() -> None:
@@ -123,13 +139,15 @@ def test_ensure_entities_creates_number_for_new_fan_mode() -> None:
     number_adder, _, _, _ = _register(hass, runtime.unique_id)
 
     manager.ensure_entities()
-    assert len(number_adder.entities) == 2
+    assert len(_thresholds(number_adder.entities)) == 2
 
     runtime.underlying_fan_modes = ["low", "high", "turbo"]
     manager.ensure_entities()
 
-    assert len(number_adder.entities) == 3
-    fan_modes = {e._fan_mode for e in number_adder.entities}  # noqa: SLF001
+    assert len(_thresholds(number_adder.entities)) == 3
+    # The settings numbers are not recreated by the new fan_mode.
+    assert len(_settings(number_adder.entities)) == 2
+    fan_modes = {e._fan_mode for e in _thresholds(number_adder.entities)}  # noqa: SLF001
     assert "turbo" in fan_modes
 
 
@@ -143,16 +161,18 @@ def test_ensure_entities_waits_for_fan_modes() -> None:
     )
 
     manager.ensure_entities()
-    # The switch and sensor do not depend on the fan modes.
+    # The switch, sensor and settings numbers do not depend on the fan modes.
     assert len(switch_adder.entities) == 1
     assert len(sensor_adder.entities) == 1
-    assert len(number_adder.entities) == 0
+    assert len(_settings(number_adder.entities)) == 2
+    assert len(_thresholds(number_adder.entities)) == 0
     assert len(select_adder.entities) == 0
 
     runtime.underlying_fan_modes = ["low", "high", "off"]
     manager.ensure_entities()
     # off is excluded -> only low and high.
-    assert len(number_adder.entities) == 2
+    assert len(_thresholds(number_adder.entities)) == 2
+    assert len(_settings(number_adder.entities)) == 2
     assert len(select_adder.entities) == 1
     # The switch and sensor are not recreated.
     assert len(switch_adder.entities) == 1
@@ -213,3 +233,177 @@ def test_entities_link_to_source_device_without_copying_identity() -> None:
     for entity in created:
         assert entity.device_entry is sentinel
         assert entity.device_info is None
+
+
+def _settings_by_name(numbers: list) -> dict[str, object]:
+    """Index the settings numbers by their translation name."""
+    return {entity._attr_name: entity for entity in _settings(numbers)}  # noqa: SLF001
+
+
+# Group 4: the two per-VTherm settings numbers.
+
+
+def test_settings_numbers_expose_the_celsius_bounds_and_defaults() -> None:
+    """The hysteresis and delay numbers report the metric bounds and defaults."""
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, _, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+    numbers = _settings_by_name(number_adder.entities)
+
+    assert set(numbers) == {"Auto fan hysteresis", "Auto fan minimum delay"}
+
+    hysteresis = numbers["Auto fan hysteresis"]
+    assert hysteresis.native_min_value == 0.0
+    assert hysteresis.native_max_value == 2.0
+    assert hysteresis.native_step == 0.1
+    assert hysteresis.native_value == 0.2
+    assert hysteresis.native_unit_of_measurement == "°C"
+
+    delay = numbers["Auto fan minimum delay"]
+    assert delay.native_min_value == 0
+    assert delay.native_max_value == 60
+    assert delay.native_step == 1
+    assert delay.native_value == 1
+    assert delay.native_unit_of_measurement == "min"
+
+
+def test_settings_numbers_follow_the_fahrenheit_unit() -> None:
+    """A Fahrenheit runtime gets the Fahrenheit hysteresis pair, not the metric one."""
+    hass = FakeHass("°F")
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, _, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+    numbers = _settings_by_name(number_adder.entities)
+
+    hysteresis = numbers["Auto fan hysteresis"]
+    assert hysteresis.native_max_value == 3.6
+    assert hysteresis.native_value == 0.4
+    assert hysteresis.native_unit_of_measurement == "°F"
+
+    # The delay is unit independent: minutes are minutes.
+    delay = numbers["Auto fan minimum delay"]
+    assert delay.native_max_value == 60
+    assert delay.native_value == 1
+
+
+def test_settings_numbers_exist_without_any_fan_mode() -> None:
+    """Both settings numbers are created before the fan_modes guard."""
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, [])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, select_adder, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+
+    assert set(_settings_by_name(number_adder.entities)) == {
+        "Auto fan hysteresis",
+        "Auto fan minimum delay",
+    }
+    assert _thresholds(number_adder.entities) == []
+    assert select_adder.entities == []
+
+
+def test_settings_numbers_are_not_duplicated() -> None:
+    """Neither a second call nor a late fan_modes publication duplicates them."""
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, [])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, _, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+    manager.ensure_entities()
+    assert len(_settings(number_adder.entities)) == 2
+
+    runtime.underlying_fan_modes = ["low", "high", "off"]
+    manager.ensure_entities()
+
+    assert len(_settings(number_adder.entities)) == 2
+    assert len(_thresholds(number_adder.entities)) == 2
+
+
+async def test_restored_settings_are_used_instead_of_the_defaults() -> None:
+    """A restored value reaches the manager, which reads it back."""
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, _, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+    numbers = _settings_by_name(number_adder.entities)
+
+    for name, stored in (("Auto fan hysteresis", 1.5), ("Auto fan minimum delay", 7)):
+        entity = numbers[name]
+        entity.hass = hass
+
+        async def last_number_data(value=stored):
+            return _RestoredNumber(value)
+
+        entity.async_get_last_number_data = last_number_data
+        await entity.async_added_to_hass()
+
+    assert manager._hysteresis() == 1.5  # noqa: SLF001
+    assert manager._min_delay() == 7  # noqa: SLF001
+
+
+class _RestoredNumber:
+    """Minimal stand-in for HA's stored number data."""
+
+    def __init__(self, native_value: float) -> None:
+        """Store the value the recorder would return."""
+        self.native_value = native_value
+
+
+# Group 8: the Fahrenheit path end to end.
+
+
+async def test_fahrenheit_path_end_to_end() -> None:
+    """A °F runtime exposes the Fahrenheit hysteresis and an unchanged delay.
+
+    The whole path is walked: the entities are created, registered in the
+    bucket, read back by the manager and reported in the published section.
+    """
+    hass = FakeHass("°F")
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, _, _, _ = _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+    numbers = _settings_by_name(number_adder.entities)
+
+    # Fahrenheit bounds, default and step for the hysteresis.
+    hysteresis = numbers["Auto fan hysteresis"]
+    assert hysteresis.native_min_value == 0.0
+    assert hysteresis.native_max_value == 3.6
+    assert hysteresis.native_step == 0.1
+    assert hysteresis.native_value == 0.4
+    assert hysteresis.native_unit_of_measurement == "°F"
+
+    # The delay is unit independent: exactly the same numbers as in Celsius.
+    delay = numbers["Auto fan minimum delay"]
+    assert delay.native_min_value == 0
+    assert delay.native_max_value == 60
+    assert delay.native_step == 1
+    assert delay.native_value == 1
+    assert delay.native_unit_of_measurement == "min"
+
+    # Registering the entities is what makes the manager read them back.
+    for entity in numbers.values():
+        entity.hass = hass
+
+        async def last_number_data():
+            return None
+
+        entity.async_get_last_number_data = last_number_data
+        await entity.async_added_to_hass()
+
+    assert manager._hysteresis() == 0.4  # noqa: SLF001
+    assert manager._min_delay() == 1  # noqa: SLF001
+
+    section = manager._section()  # noqa: SLF001
+    assert section["effective_hysteresis"] == 0.4
+    assert section["effective_min_delay"] == 1

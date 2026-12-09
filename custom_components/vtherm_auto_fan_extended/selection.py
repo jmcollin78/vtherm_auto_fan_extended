@@ -102,11 +102,26 @@ def compute_default_rest_mode(fan_modes: list[str]) -> str | None:
     return fan_modes[0]
 
 
+def is_coherence_guard(dtemp: float, hvac_mode: str | None) -> bool:
+    """Return True when the fan must not be pushed against the current need.
+
+    The guard answers the heating/cooling coherence question on its own, so the
+    selection and the delay gate of the manager can never diverge on it.
+    """
+    return (
+        hvac_mode == VTHERM_HVAC_MODE_OFF
+        or (hvac_mode == VTHERM_HVAC_MODE_HEAT and dtemp < 0)
+        or (hvac_mode != VTHERM_HVAC_MODE_HEAT and dtemp > 0)
+    )
+
+
 def select_fan_mode(
     dtemp: float,
     thresholds: dict[str, float | None],
     rest_mode: str | None,
     hvac_mode: str | None,
+    active_fan_mode: str | None = None,
+    hysteresis: float = 0.0,
 ) -> str | None:
     """Select the fan_mode to apply from the temperature gap.
 
@@ -115,16 +130,17 @@ def select_fan_mode(
     - Otherwise selects, among the modes whose threshold is a known value and
       strictly positive, the one with the greatest threshold lower than or
       equal to ``|dtemp|``.
+    - Holds the applied mode inside a release-only band: when ``active_fan_mode``
+      is known, carries a known positive threshold ``T_active`` greater than the
+      best candidate, and ``|dtemp|`` is still at least ``T_active - hysteresis``,
+      the applied mode is kept instead. A rise is therefore still decided by the
+      thresholds alone, and ``hysteresis = 0`` collapses the band to nothing.
     - Falls back to the rest mode when no active threshold qualifies.
 
     A ``None`` threshold is an unknown value, not an inactive one: it never
     activates its fan mode.
     """
-    if (
-        hvac_mode == VTHERM_HVAC_MODE_OFF
-        or (hvac_mode == VTHERM_HVAC_MODE_HEAT and dtemp < 0)
-        or (hvac_mode != VTHERM_HVAC_MODE_HEAT and dtemp > 0)
-    ):
+    if is_coherence_guard(dtemp, hvac_mode):
         return rest_mode
 
     abs_dtemp = abs(dtemp)
@@ -138,5 +154,16 @@ def select_fan_mode(
             if best_mode is None or threshold > best_threshold:
                 best_mode = mode
                 best_threshold = threshold
+
+    active_threshold = (
+        thresholds.get(active_fan_mode) if active_fan_mode is not None else None
+    )
+    if (
+        active_threshold is not None
+        and active_threshold > THRESHOLD_DISABLED
+        and active_threshold > best_threshold
+        and abs_dtemp >= active_threshold - hysteresis
+    ):
+        return active_fan_mode
 
     return best_mode if best_mode is not None else rest_mode

@@ -14,6 +14,7 @@ from custom_components.vtherm_auto_fan_extended.selection import (
     compile_exclusion_patterns,
     compute_default_rest_mode,
     compute_default_thresholds,
+    is_coherence_guard,
     is_participant,
     select_fan_mode,
 )
@@ -237,3 +238,234 @@ def test_select_fan_mode_unknown_does_not_hide_a_known_threshold() -> None:
     thresholds: dict[str, float | None] = {"low": None, "high": 2.5, "off": 0.0}
     result = select_fan_mode(3.0, thresholds, "off", VTHERM_HVAC_MODE_HEAT)
     assert result == "high"
+
+
+# ---------------------------------------------------------------------------
+# is_coherence_guard
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "dtemp, hvac_mode, expected",
+    [
+        (5.0, VTHERM_HVAC_MODE_OFF, True),
+        (-5.0, VTHERM_HVAC_MODE_OFF, True),
+        (0.0, VTHERM_HVAC_MODE_OFF, True),
+        (1.0, VTHERM_HVAC_MODE_HEAT, False),
+        (-1.0, VTHERM_HVAC_MODE_HEAT, True),
+        (0.0, VTHERM_HVAC_MODE_HEAT, False),
+        (1.0, VTHERM_HVAC_MODE_COOL, True),
+        (-1.0, VTHERM_HVAC_MODE_COOL, False),
+        (1.0, "fan_only", True),
+        (-1.0, "dry", False),
+        (1.0, None, True),
+        (-1.0, None, False),
+    ],
+)
+def test_is_coherence_guard(dtemp, hvac_mode, expected) -> None:
+    """The guard answers the coherence question on its own."""
+    assert is_coherence_guard(dtemp, hvac_mode) is expected
+
+
+@pytest.mark.parametrize(
+    "dtemp, hvac_mode",
+    [
+        (-3.0, VTHERM_HVAC_MODE_HEAT),
+        (3.0, VTHERM_HVAC_MODE_COOL),
+        (3.0, VTHERM_HVAC_MODE_OFF),
+        (-3.0, VTHERM_HVAC_MODE_OFF),
+        (3.0, "fan_only"),
+        (3.0, None),
+    ],
+)
+def test_guard_returns_rest_next_to_select_fan_mode(on_off_thresholds, dtemp, hvac_mode) -> None:
+    """When the guard holds, select_fan_mode returns the rest mode, before any band."""
+    assert is_coherence_guard(dtemp, hvac_mode) is True
+    result = select_fan_mode(
+        dtemp,
+        on_off_thresholds,
+        "off",
+        hvac_mode,
+        active_fan_mode="on_high",
+        hysteresis=2.0,
+    )
+    assert result == "off"
+
+
+# ---------------------------------------------------------------------------
+# Hysteresis: the release-only band
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def two_speed_thresholds() -> dict[str, float]:
+    """The two-speed lattice of the design truth table (T1 = 1, T2 = 3)."""
+    return {"low": 1.0, "high": 3.0}
+
+
+@pytest.mark.parametrize(
+    "dtemp, active, expected",
+    [
+        (3.50, "low", "high"),
+        (2.90, "high", "high"),
+        (2.79, "high", "low"),
+        (1.10, "low", "low"),
+        (0.85, "low", "low"),
+        (0.79, "low", "rest"),
+        (1.10, "rest", "low"),
+        (0.99, "rest", "rest"),
+    ],
+)
+def test_select_fan_mode_hysteresis_truth_table(
+    two_speed_thresholds, dtemp, active, expected
+) -> None:
+    """The eight-row truth table of design.md section 1, with H = 0.2."""
+    result = select_fan_mode(
+        dtemp,
+        two_speed_thresholds,
+        "rest",
+        VTHERM_HVAC_MODE_HEAT,
+        active_fan_mode=active,
+        hysteresis=0.2,
+    )
+    assert result == expected
+
+
+def test_select_fan_mode_retained_just_below_its_threshold(
+    on_off_thresholds,
+) -> None:
+    """A mode is kept while the gap stays at or above threshold minus band."""
+    result = select_fan_mode(
+        2.4,
+        on_off_thresholds,
+        "off",
+        VTHERM_HVAC_MODE_HEAT,
+        active_fan_mode="on_high",
+        hysteresis=0.2,
+    )
+    assert result == "on_high"
+
+
+def test_select_fan_mode_released_below_the_band(on_off_thresholds) -> None:
+    """Below the band the plain rule runs again."""
+    result = select_fan_mode(
+        2.2,
+        on_off_thresholds,
+        "off",
+        VTHERM_HVAC_MODE_HEAT,
+        active_fan_mode="on_high",
+        hysteresis=0.2,
+    )
+    assert result == "on_low"
+
+
+def test_select_fan_mode_rising_is_unaffected(two_speed_thresholds) -> None:
+    """A rise happens exactly at the threshold, whatever the hysteresis."""
+    result = select_fan_mode(
+        3.0,
+        two_speed_thresholds,
+        "rest",
+        VTHERM_HVAC_MODE_HEAT,
+        active_fan_mode="low",
+        hysteresis=2.0,
+    )
+    assert result == "high"
+
+
+def test_select_fan_mode_retention_cannot_lower_the_selection(
+    two_speed_thresholds,
+) -> None:
+    """The band never overrides a mode the gap now reaches higher than."""
+    result = select_fan_mode(
+        3.0,
+        two_speed_thresholds,
+        "rest",
+        VTHERM_HVAC_MODE_HEAT,
+        active_fan_mode="low",
+        hysteresis=0.2,
+    )
+    assert result == "high"
+
+
+def test_select_fan_mode_unknown_active_mode_is_ignored(
+    on_off_thresholds,
+) -> None:
+    """An active mode without a known positive threshold cannot retain anything."""
+    for active in (None, "off", "auto_low", "not_a_mode"):
+        result = select_fan_mode(
+            0.5,
+            on_off_thresholds,
+            "off",
+            VTHERM_HVAC_MODE_HEAT,
+            active_fan_mode=active,
+            hysteresis=2.0,
+        )
+        assert result == "off"
+
+
+def test_select_fan_mode_band_applies_in_cooling(on_off_thresholds) -> None:
+    """The band is measured on the absolute gap, so cooling retains too."""
+    result = select_fan_mode(
+        -2.4,
+        on_off_thresholds,
+        "off",
+        VTHERM_HVAC_MODE_COOL,
+        active_fan_mode="on_high",
+        hysteresis=0.2,
+    )
+    assert result == "on_high"
+
+
+# ---------------------------------------------------------------------------
+# Regression: the band is inert when disabled and never slows a rise
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("hysteresis", [0.0])
+def test_zero_hysteresis_changes_nothing(on_off_thresholds, hysteresis) -> None:
+    """With a zero band every case matches the plain threshold rule exactly."""
+    active_modes: list[str | None] = [
+        None,
+        "on_low",
+        "on_high",
+        "auto_low",
+        "auto_high",
+        "off",
+        "not_a_mode",
+    ]
+    for index in range(-500, 501):
+        dtemp = index / 100
+        for hvac_mode in (
+            VTHERM_HVAC_MODE_HEAT,
+            VTHERM_HVAC_MODE_COOL,
+            VTHERM_HVAC_MODE_OFF,
+        ):
+            expected = select_fan_mode(
+                dtemp, on_off_thresholds, "off", hvac_mode
+            )
+            for active in active_modes:
+                result = select_fan_mode(
+                    dtemp,
+                    on_off_thresholds,
+                    "off",
+                    hvac_mode,
+                    active_fan_mode=active,
+                    hysteresis=hysteresis,
+                )
+                assert result == expected, (dtemp, hvac_mode, active)
+
+
+def test_hysteresis_never_delays_a_rise(two_speed_thresholds) -> None:
+    """Whatever the band, a gap reaching a higher threshold selects that mode."""
+    for index in range(0, 500):
+        dtemp = index / 100
+        plain = select_fan_mode(
+            dtemp, two_speed_thresholds, "rest", VTHERM_HVAC_MODE_HEAT
+        )
+        for active in ("low", "high"):
+            for hysteresis in (0.0, 0.2, 0.5, 1.0, 2.0):
+                result = select_fan_mode(
+                    dtemp,
+                    two_speed_thresholds,
+                    "rest",
+                    VTHERM_HVAC_MODE_HEAT,
+                    active_fan_mode=active,
+                    hysteresis=hysteresis,
+                )
+                if result == active:
+                    continue
+                assert result == plain, (dtemp, active, hysteresis)

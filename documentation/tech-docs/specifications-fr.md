@@ -253,17 +253,43 @@ Des logs à différents niveaux facilitent le debug de la fonction. En particuli
 - **`fan_mode` disparu après reconfiguration de l'équipement** : un seuil (ou le mode de repos) référence un `fan_mode` qui n'existe plus. Son `number` de seuil est supprimé ; le manager ignore ce mode et retombe sur le repos / un mode valide, avec un log d'avertissement.
 - **Modification de la liste d'exclusion** (via reconfigure) : l'entrée est rechargée et les `number` sont réconciliés — suppression des modes devenus exclus (**valeur perdue, comportement assumé**), création des modes devenus participants (valeur par défaut).
 - **`select` de repos non renseigné** : appliquer le défaut (`off`/`auto` si présents, sinon premier `fan_mode`).
+- **Montée retenue par le délai, puis verrouillée par l'hystérésis** (limitation connue, assumée) : **effet** — une montée que le délai minimum retient n'est pas rejouée ensuite ; l'hystérésis conserve alors le `fan_mode` bas déjà appliqué et le ventilateur y reste, même si l'écart justifierait mieux. **Mitigation** — laisser l'un des deux réglages (hystérésis ou délai minimum) à `0` supprime l'interaction, puisque chacun redevient un no-op strict.
 
 ### Notes d'implémentation
 
 - Le Step 1 implique les plateformes `number`, `switch`, `select` et `sensor`, la création de ces entités par VTherm, et le **câblage manager ↔ entités** (le manager lit les seuils / le repos / l'état du switch ; les entités notifient le manager lors d'un changement de valeur ; le manager pousse la valeur du `sensor` à chaque envoi de `fan_mode`).
 - La liste d'exclusion (regex) est portée par l'entrée de configuration (défaut `DEFAULT_EXCLUSION_PATTERNS`) et éditable via reconfigure ; `ensure_entities` s'appuie dessus pour créer/supprimer les `number` de seuil.
 
-## Step 2 — Anti-oscillation (selon retours utilisateurs)
+## Step 2 — Anti-oscillation (livré : hystérésis au relâchement et délai minimum)
 
-Autour d'un seuil, deux cycles successifs peuvent faire osciller la vitesse (va-et-vient). Prévoir une **hystérésis / bande morte** : ne changer de mode que si l'écart dépasse le seuil de ±δ, ou conserver le mode courant tant que l'écart reste dans une zone tampon.
+Autour d'un seuil, deux cycles successifs peuvent faire osciller la vitesse (va-et-vient). Le Step 2 livre deux réglages complémentaires, configurés une fois par VTherm par deux entités `number` dédiées.
 
-> Le recalcul étant déclenché à chaque cycle (et non à chaque changement d'état), le besoin n'est pas certain. À implémenter en fonction des retours réels des utilisateurs.
+### Hystérésis — une bande qui ne retarde que le relâchement
+
+L'hystérésis est **release-only** : elle ne retarde *que* la descente.
+
+- **La montée reste décidée par les seuils seuls** : un `fan_mode` s'active exactement lorsque `|dtemp|` atteint son seuil, quelle que soit la valeur de l'hystérésis.
+- **La descente est retenue** : le `fan_mode` appliqué `A`, de seuil `T_A`, est conservé tant que `|dtemp| ≥ T_A − hysteresis`. En dessous de cette bande, la règle normale reprend.
+- **L'ancre est le `fan_mode` réellement appliqué** (le dernier effectivement envoyé au sous-jacent), jamais celui que le calcul courant produit. C'est indispensable : quand un changement est retenu par le délai minimum, les deux diffèrent, et la bande doit être mesurée sur le mode qui tourne réellement.
+- **La rétention ne peut jamais abaisser la sélection** : si `|dtemp|` atteint désormais un seuil supérieur à `T_A`, ce mode supérieur est retenu. Formellement, la bande ne s'applique que si `T_A > meilleur`.
+- Valeur par défaut : **`0.2 °C`** (ou `0.4 °F` en unité impériale), dans la plage **`0–2 °C`** (`0–3.6 °F`), pas de `0.1`.
+- **`0` reproduit exactement le comportement précédent** : la condition `|dtemp| ≥ T_A − 0` se réduit à `T_A ≤ |dtemp|`, donc la sélection est identique dans tous les cas. Désactiver le réglage est un no-op strict.
+
+### Délai minimum entre deux changements
+
+- Un `fan_mode` n'est envoyé au sous-jacent que si le délai minimum est écoulé depuis le dernier changement **réellement envoyé**.
+- Tant que le délai n'est pas écoulé, le changement est **retenu** : rien n'est envoyé, rien n'est mémorisé, aucun événement n'est journalisé.
+- Valeur par défaut : **`1 minute`**, plage **`0–60`**, pas de `1`. `0` désactive le délai (no-op strict).
+- Le délai n'est **pas persisté** : après un redémarrage, le premier changement est immédiat.
+- Il s'applique aussi à un changement provoqué par une modification de configuration (seuil, mode de repos, activation).
+
+### Le garde-fou de cohérence prime sur les deux
+
+Le garde-fou chaud/froid est décidé **avant** de connaître la destination, et il n'est jamais retardé : ni par l'hystérésis, ni par le délai minimum. Un `fan_mode` qui pousserait le ventilateur à contre-sens ramène immédiatement au repos.
+
+### Limitation connue et assumée
+
+Le délai peut retenir une montée, puis l'hystérésis absorber la descente suivante : le `fan_mode` reste alors bloqué sur une vitesse basse alors que l'écart justifierait mieux. Ce comportement est documenté et non corrigé. La mitigation consiste à laisser l'un des deux réglages à `0`.
 
 ## Step 3 — Confort, contrôle avancé et intelligence
 
