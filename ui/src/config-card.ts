@@ -37,6 +37,7 @@ import {
     isThresholdKey,
     rankOf,
     thresholdFanMode,
+    titleOf,
 } from "./keys.js";
 import { t, translateOr } from "./translations.js";
 
@@ -236,6 +237,24 @@ export class AutoFanConfigCard extends AutoFanElement {
                as its content: a control that is wide by nature would then
                stretch the whole column instead of shrinking to it. */
             min-width: 0;
+        }
+        .field-title {
+            /* Home Assistant does not put the labels of a mixed row at the same
+               place: an entity picker draws its own label above the picker, a
+               box-mode number draws it inside the box. The cells of the row
+               start at the same top edge, so a cell with a label above its
+               control would begin one label height lower. This title gives every
+               cell that leading line, and its 8px bottom margin mirrors the
+               picker's own label rule so the two line up exactly. It carries the
+               h3 typography without being an h3: a heading per field would
+               change the outline of the card. */
+            display: block;
+            margin: 0 0 8px;
+            font-size: 0.875rem;
+            font-weight: 500;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: var(--secondary-text-color);
         }
         .pattern-row {
             /* The patterns are a list, so they are drawn as blocks on their own
@@ -702,6 +721,13 @@ export class AutoFanConfigCard extends AutoFanElement {
     /**
      * Draw one editable field.
      *
+     * The title above the control comes from `titleOf`: a field that shares its
+     * row with a control of another kind gets one, so the cells of the row start
+     * their control at the same vertical offset. It is drawn here rather than
+     * given to the control because Home Assistant has no way to ask for it: an
+     * entity picker draws its label above the picker while a box-mode number
+     * draws it inside the box, and neither can be moved.
+     *
      * `.required` is bound explicitly because `ha-selector` defaults it to
      * `true`: left unbound, every field would be drawn with a required marker,
      * and Home Assistant's picker also hides its clear button while a field is
@@ -712,8 +738,12 @@ export class AutoFanConfigCard extends AutoFanElement {
     private _renderField(field: FieldPayload): TemplateResult {
         const error = this._errors[field.key];
         const value = this._draft[field.key];
+        const title = titleOf(field.key);
         return html`
             <div class="field">
+                ${title === undefined
+                    ? nothing
+                    : html`<span class="field-title">${t(title)}</span>`}
                 <ha-selector
                     .hass=${this.hass}
                     .selector=${selectorFor(field)}

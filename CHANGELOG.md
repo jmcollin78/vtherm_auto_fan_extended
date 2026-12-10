@@ -79,6 +79,14 @@ its section is dated and moved here from `[Unreleased]`.
   underlying climate, which is the fallback the plugin itself applies. Nothing
   is sent, no field is created, and the indication goes away at the next save or
   discard.
+- **The three settings of the first row line up.** Home Assistant draws the
+  label of an entity picker above the picker but the label of a box-mode number
+  inside its box, so the first row of the card started one label-height apart
+  for `Fan-mode source entity` and for `Hysteresis` and `Minimum delay`. The card
+  now draws a title above each of the three, with the metrics of Home
+  Assistant's own labels, and the three controls share one top edge. The titles
+  reuse the field labels and are not headings, so the card still exposes the same
+  three sections.
 - **A climate without `fan_modes` is no longer inert.** The auto fan reports
   itself as configured from the effective fan-mode list rather than from the
   climate's own, so a select that supplies the modes is enough, and its entities

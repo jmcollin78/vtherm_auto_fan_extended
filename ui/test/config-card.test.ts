@@ -411,6 +411,13 @@ function headingOfField(card: AutoFanConfigCard, label: string): string | undefi
     return fields?.previousElementSibling?.textContent?.trim();
 }
 
+/** The titles the card draws above the controls of a row, in drawn order. */
+function titlesOf(row: Element): (string | undefined)[] {
+    return Array.from(row.querySelectorAll(".field-title")).map((title) =>
+        title.textContent?.trim(),
+    );
+}
+
 /** The neutral notices the card draws, in document order. */
 function infoNoticesOf(card: AutoFanConfigCard): string[] {
     const notices = card.shadowRoot?.querySelectorAll(".notice.info") ?? [];
@@ -693,6 +700,39 @@ describe("the sections of the card", () => {
             "Hysteresis",
             "Minimum delay between changes (minutes)",
         ]);
+    });
+
+    it("draws a title above each control of the settings row, so the boxes align", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // An entity picker draws its label above the picker while a box-mode
+        // number draws it inside the box, so a mixed row would start its boxes
+        // one label height apart. The card draws a title above all three.
+        const row = fieldOf(card, "Hysteresis").parentElement;
+        expect(row).not.toBeNull();
+        expect(titlesOf(row as Element)).toEqual([
+            "Fan-mode source entity",
+            "Hysteresis",
+            "Minimum delay between changes (minutes)",
+        ]);
+
+        // A title is a title, not a heading: a heading per field would add three
+        // entries to the outline of the card.
+        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+
+        // The other groups do not mix kinds inside one row, so they get none of
+        // these titles: the thresholds, the switch, the rest mode and the
+        // patterns keep Home Assistant's own labels.
+        const titled = new Set(titlesOf(card.shadowRoot as unknown as Element));
+        expect(titled.size).toBe(3);
+        expect(titlesOf(fieldOf(card, "Enable the auto fan").parentElement as Element)).toEqual(
+            [],
+        );
+        expect(titlesOf(fieldOf(card, thresholdLabel("off")).parentElement as Element)).toEqual(
+            [],
+        );
     });
 
     it("draws the switch before the rest mode, whatever the order of the transport", async () => {

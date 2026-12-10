@@ -503,6 +503,41 @@ servi. `_renderGroup()` intercepte le groupe des exclusions avant de dessiner un
 champ et appelle `_renderPatterns()`, qui pose la seconde rangée : elle est
 pleine largeur et n'est pas soumise au `auto-fill` de 300 px.
 
+#### Les titres de la première rangée
+
+Home Assistant ne place pas les libellés d'une rangée mixte au même endroit :
+un sélecteur d'entité (`ha-selector-entity`, via `ha-generic-picker`) dessine un
+vrai `<label>` **au-dessus** du contrôle, alors qu'un `ha-selector-number` en
+mode `box` transmet son libellé à l'entrée, qui le dessine **dans** la boîte
+(56 px). Les cellules de `.fields` partagent leur bord supérieur : la boîte du
+sélecteur d'entité commencerait donc une hauteur de libellé plus bas que les
+deux nombres, et la rangée paraîtrait cassée.
+
+Aucun réglage du sélecteur ne corrige cela — `ha-selector` n'expose pas
+d'`aria-label`, et changer le libellé d'un nombre le laisse dans la boîte. La
+carte dessine donc elle-même un titre au-dessus de chaque contrôle :
+
+| Élément | Rôle |
+| --- | --- |
+| `FIELD_TITLES` (`ui/src/keys.ts`) | Table `clé de champ → clé de message`, pour les seules clés de la première rangée |
+| `titleOf()` (`ui/src/keys.ts`) | Rend le titre d'un champ, ou `undefined` |
+| `_renderField()` | Dessine `<span class="field-title">` avant le `ha-selector` quand `titleOf()` répond |
+| `.field-title` | `display: block; margin: 0 0 8px; font-size: 0.875rem; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--secondary-text-color)` |
+
+Le `margin: 0 0 8px` reprend la règle du `<label>` d'`ha-generic-picker` : les
+trois contrôles démarrent ainsi exactement à la même ordonnée. Les titres
+réutilisent les libellés des champs (`config.field.*`) plutôt que d'introduire
+des clés nouvelles : ils nomment le même réglage, et une seconde formulation ne
+serait qu'une seconde chose à traduire. Le `.label` est toujours transmis au
+contrôle, donc le nom accessible de chaque entrée ne change pas.
+
+Un titre n'est pas un `<h3>` : `headingsOf()` doit continuer de rendre exactement
+`Control`, `Thresholds` et `Settings`, et un titre par champ ajouterait trois
+entrées au plan du document. Les champs sans entrée dans `FIELD_TITLES` n'en
+reçoivent aucun : les seuils, l'interrupteur, le mode de repos et les motifs
+d'exclusion sont groupés entre eux et ne partagent pas de rangée avec un
+contrôle d'une autre nature.
+
 Les motifs d'exclusion sont une liste de chaînes, et le SDK du tableau de bord
 n'a pas de type de champ pour « une entrée par valeur » : `text_list` se rend en
 **un** contrôle à plusieurs lignes, large et haut, qui occupait toute sa

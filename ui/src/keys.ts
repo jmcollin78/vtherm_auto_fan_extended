@@ -11,7 +11,7 @@
  * The table of editable fields is *not* repeated here. The integration sends it
  * with every read, bounds included, so a change of a bound reaches the card
  * without rebuilding the bundle. This module only says how to group the keys it
- * receives and which heading to draw above them.
+ * receives and which heading or title to draw above them.
  */
 
 import type { MessageKey } from "./translations.js";
@@ -137,3 +137,33 @@ export const GROUP_TITLES: Readonly<Record<string, MessageKey>> = {
     [GROUP_THRESHOLDS]: "config.group.thresholds",
     [GROUP_GENERAL]: "config.group.general",
 };
+
+/**
+ * The title drawn above the control of each one-line setting.
+ *
+ * The settings row mixes two selector kinds, and Home Assistant does not put
+ * their labels at the same place: an entity picker draws its label *above* the
+ * picker, while a box-mode number forwards its label to the input inside the box.
+ * The cells of the row start at the same top edge, so the boxes of a mixed row
+ * would begin one label height apart. Drawing a title above every one of them
+ * gives the cells the same leading line and lines the inputs up.
+ *
+ * The titles reuse the labels of the fields rather than new keys: they name the
+ * same setting, and a second wording would only be a second thing to translate.
+ * The card still passes `.label` to the control, so the accessible name of each
+ * input is unchanged.
+ *
+ * A field with no entry is drawn without a title, which is what the thresholds,
+ * the switch, the rest mode and the exclusion patterns get: they are grouped on
+ * their own and do not share a row with a control of another kind.
+ */
+export const FIELD_TITLES: Readonly<Record<string, MessageKey>> = {
+    [FIELD_FAN_MODE_SELECT_ENTITY]: "config.field.fan_mode_select_entity",
+    [FIELD_HYSTERESIS]: "config.field.hysteresis",
+    [FIELD_MIN_DELAY]: "config.field.min_delay",
+};
+
+/** The title to draw above a field's control, or `undefined` when it has none. */
+export function titleOf(key: string): MessageKey | undefined {
+    return FIELD_TITLES[key];
+}
