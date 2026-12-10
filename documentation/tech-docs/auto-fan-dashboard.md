@@ -469,6 +469,7 @@ Les champs se placent dans une grille qui s'adapte à la largeur reçue :
 | --- | --- |
 | `.fields` | `display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); column-gap: 16px; align-items: start` |
 | `.field` | `display: block; margin: 0 0 12px; min-width: 0` |
+| `.field-title` | `display: block; margin: 0 0 8px` — le libellé qu'un contrôle ne dessine pas lui-même (voir 5.4) |
 
 `auto-fill` crée autant de colonnes de 300 px au moins que la carte en contient :
 sous le plafond de 1240 px, cela fait **trois champs par ligne**, et une seule
@@ -503,40 +504,65 @@ servi. `_renderGroup()` intercepte le groupe des exclusions avant de dessiner un
 champ et appelle `_renderPatterns()`, qui pose la seconde rangée : elle est
 pleine largeur et n'est pas soumise au `auto-fill` de 300 px.
 
-#### Les titres de la première rangée
+#### Un seul nom par champ, avec la ligne de tête que le contrôle ne dessine pas
 
-Home Assistant ne place pas les libellés d'une rangée mixte au même endroit :
-un sélecteur d'entité (`ha-selector-entity`, via `ha-generic-picker`) dessine un
-vrai `<label>` **au-dessus** du contrôle, alors qu'un `ha-selector-number` en
-mode `box` transmet son libellé à l'entrée, qui le dessine **dans** la boîte
-(56 px). Les cellules de `.fields` partagent leur bord supérieur : la boîte du
-sélecteur d'entité commencerait donc une hauteur de libellé plus bas que les
-deux nombres, et la rangée paraîtrait cassée.
+Chaque champ porte le libellé du contrôle, et rien d'autre. `_renderField()`
+transmet `.label` à `ha-selector` — `config.field.*` pour les réglages,
+`config.threshold.label` pour les seuils — et c'est Home Assistant qui nomme le
+champ, avec sa casse et sa typographie. La carte ne réécrit jamais ce libellé :
+un champ porte **un seul** nom, celui du catalogue de traductions.
 
-Aucun réglage du sélecteur ne corrige cela — `ha-selector` n'expose pas
-d'`aria-label`, et changer le libellé d'un nombre le laisse dans la boîte. La
-carte dessine donc elle-même un titre au-dessus de chaque contrôle :
+`ha-selector` ne place pourtant pas ce libellé au même endroit selon le
+sélecteur qu'il porte, ce qui désaligne une rangée mixte :
+
+| Sélecteur | Où va le libellé |
+| --- | --- |
+| Entité (`ha-entity-picker`) | `<label>` **au-dessus** de la boîte |
+| Nombre en mode `box` | **dans** la boîte, flottant dans le `ha-input` |
+| Booléen (interrupteur) | dans la ligne de l'interrupteur, en flux |
+| Choix (chips ou `ha-select`) | au-dessus, ou dans le contrôle |
+
+Sur la première rangée des réglages, le sélecteur d'entité et les deux nombres
+`box` cohabitent : sans rien faire, les deux boîtes numériques commencent une
+hauteur de libellé plus haut que la boîte du sélecteur. `titleOf()` rend donc le
+libellé à dessiner **au-dessus** du contrôle pour ces deux champs seulement, et
+`_renderField()` le dessine en `<span class="field-title">` ; les autres
+contrôles dessinent le leur et n'en reçoivent pas. Le texte est celui de
+`labelOf()` : même formulation, même casse, aucun doublon.
+
+```ts
+function titleOf(field: FieldPayload): string | undefined {
+    const boxed = field.kind === KIND_NUMBER && groupOf(field.key) === GROUP_GENERAL;
+    return boxed ? labelOf(field) : undefined;
+}
+```
+
+Le `.field-title` n'est pas un `<h3>` : un champ n'est pas une section du
+document, et les seuls titres de la carte restent les trois en-têtes de groupe.
+Sa règle reprend les métriques du `<label>` de Home Assistant — `display: block;
+margin: 0 0 8px` — sans `text-transform`, sans `letter-spacing` et sans
+`font-size` : le titre hérite de la typographie du corps de la carte, comme le
+libellé qu'il remplace, et les trois cellules de la rangée démarrent à la même
+hauteur.
+
+Les seuils sont eux aussi des nombres `box`, et ils sont **exclus** du titre : ils
+remplissent une grille où chaque cellule cache son libellé de la même façon, donc
+aucune n'est désalignée par rapport à ses voisines. La condition porte sur
+`GROUP_GENERAL`, ce qui réserve la ligne de tête à la rangée des réglages.
 
 | Élément | Rôle |
 | --- | --- |
-| `FIELD_TITLES` (`ui/src/keys.ts`) | Table `clé de champ → clé de message`, pour les seules clés de la première rangée |
-| `titleOf()` (`ui/src/keys.ts`) | Rend le titre d'un champ, ou `undefined` |
-| `_renderField()` | Dessine `<span class="field-title">` avant le `ha-selector` quand `titleOf()` répond |
-| `.field-title` | `display: block; margin: 0 0 8px; font-size: 0.875rem; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--secondary-text-color)` |
+| `labelOf()` (`ui/src/config-card.ts`) | Rend le libellé d'un champ : `config.threshold.label` pour un seuil, `config.field.<clé>` sinon |
+| `titleOf()` | Rend ce même libellé pour un nombre `box` de `group.general`, `undefined` ailleurs |
+| `_renderField()` | Dessine `.field-title` quand `titleOf()` en rend un, et passe toujours le libellé à `ha-selector` par `.label` |
+| `.field` | La cellule : `display: block; margin: 0 0 12px; min-width: 0` |
+| `.field-title` | `display: block; margin: 0 0 8px` — les métriques du `<label>` de Home Assistant |
 
-Le `margin: 0 0 8px` reprend la règle du `<label>` d'`ha-generic-picker` : les
-trois contrôles démarrent ainsi exactement à la même ordonnée. Les titres
-réutilisent les libellés des champs (`config.field.*`) plutôt que d'introduire
-des clés nouvelles : ils nomment le même réglage, et une seconde formulation ne
-serait qu'une seconde chose à traduire. Le `.label` est toujours transmis au
-contrôle, donc le nom accessible de chaque entrée ne change pas.
-
-Un titre n'est pas un `<h3>` : `headingsOf()` doit continuer de rendre exactement
-`Control`, `Thresholds` et `Settings`, et un titre par champ ajouterait trois
-entrées au plan du document. Les champs sans entrée dans `FIELD_TITLES` n'en
-reçoivent aucun : les seuils, l'interrupteur, le mode de repos et les motifs
-d'exclusion sont groupés entre eux et ne partagent pas de rangée avec un
-contrôle d'une autre nature.
+`config-card.test.ts` garde la décision : deux `.field-title` exactement, ceux de
+`hysteresis` et de `min_delay`, chacun en première position de son `.field` et
+avec le texte du libellé ; aucun pour le sélecteur d'entité ni pour un seuil ; les
+trois contrôles de la première rangée portent leurs trois libellés, et
+`headingsOf()` rend toujours exactement `Control`, `Thresholds` et `Settings`.
 
 Les motifs d'exclusion sont une liste de chaînes, et le SDK du tableau de bord
 n'a pas de type de champ pour « une entrée par valeur » : `text_list` se rend en

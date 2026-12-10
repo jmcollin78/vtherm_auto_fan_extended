@@ -31,13 +31,14 @@ import {
     FIELD_REST_MODE,
     GROUP_CONTROL,
     GROUP_EXCLUSIONS,
+    GROUP_GENERAL,
     GROUP_TITLES,
     GROUP_THRESHOLDS,
+    KIND_NUMBER,
     groupOf,
     isThresholdKey,
     rankOf,
     thresholdFanMode,
-    titleOf,
 } from "./keys.js";
 import { t, translateOr } from "./translations.js";
 
@@ -65,6 +66,26 @@ function labelOf(field: FieldPayload): string {
     }
     const key = `config.field.${field.key}`;
     return translateOr(key, "config.title");
+}
+
+/**
+ * The title the card draws above a control, or `undefined` when the control
+ * draws its own.
+ *
+ * `ha-selector` places the label differently per selector: an entity picker
+ * draws a real label above its box, while a number in `box` mode hands it to
+ * `ha-input`, which floats it *inside* the box. A row that mixes the two would
+ * start its controls at two different offsets, so the card draws the leading
+ * line for the boxed numbers only. Its text is the one of `labelOf`: the
+ * setting is still named once, with Home Assistant's wording and case.
+ *
+ * The thresholds are boxed numbers too and are left out on purpose: they fill a
+ * grid of their own where every cell hides its label the same way, so no cell of
+ * that grid is out of line with its neighbours.
+ */
+function titleOf(field: FieldPayload): string | undefined {
+    const boxed = field.kind === KIND_NUMBER && groupOf(field.key) === GROUP_GENERAL;
+    return boxed ? labelOf(field) : undefined;
 }
 
 /** Whether two values are the same answer. Lists are compared element by element. */
@@ -239,22 +260,15 @@ export class AutoFanConfigCard extends AutoFanElement {
             min-width: 0;
         }
         .field-title {
-            /* Home Assistant does not put the labels of a mixed row at the same
-               place: an entity picker draws its own label above the picker, a
-               box-mode number draws it inside the box. The cells of the row
-               start at the same top edge, so a cell with a label above its
-               control would begin one label height lower. This title gives every
-               cell that leading line, and its 8px bottom margin mirrors the
-               picker's own label rule so the two line up exactly. It carries the
-               h3 typography without being an h3: a heading per field would
-               change the outline of the card. */
+            /* A boxed number floats its label inside its box, where an entity
+               picker draws one above its own. The card draws that leading line
+               for the boxed numbers so that the controls of a row start at the
+               same offset. The text stays as Home Assistant writes it: no
+               uppercase and no letter spacing, unlike the headings. The
+               metrics below are the ones of Home Assistant's own label, so a
+               titled field and a self-labelled one line up to the pixel. */
             display: block;
             margin: 0 0 8px;
-            font-size: 0.875rem;
-            font-weight: 500;
-            letter-spacing: 0.04em;
-            text-transform: uppercase;
-            color: var(--secondary-text-color);
         }
         .pattern-row {
             /* The patterns are a list, so they are drawn as blocks on their own
@@ -721,12 +735,11 @@ export class AutoFanConfigCard extends AutoFanElement {
     /**
      * Draw one editable field.
      *
-     * The title above the control comes from `titleOf`: a field that shares its
-     * row with a control of another kind gets one, so the cells of the row start
-     * their control at the same vertical offset. It is drawn here rather than
-     * given to the control because Home Assistant has no way to ask for it: an
-     * entity picker draws its label above the picker while a box-mode number
-     * draws it inside the box, and neither can be moved.
+     * The label of the control is `labelOf`, the name of the setting as Home
+     * Assistant shows it. A control that would hide that label inside its own
+     * box gets it drawn above instead, by `titleOf`; the others draw it
+     * themselves, so a field names itself the same way everywhere in the card
+     * and is never named twice.
      *
      * `.required` is bound explicitly because `ha-selector` defaults it to
      * `true`: left unbound, every field would be drawn with a required marker,
@@ -738,12 +751,10 @@ export class AutoFanConfigCard extends AutoFanElement {
     private _renderField(field: FieldPayload): TemplateResult {
         const error = this._errors[field.key];
         const value = this._draft[field.key];
-        const title = titleOf(field.key);
+        const title = titleOf(field);
         return html`
             <div class="field">
-                ${title === undefined
-                    ? nothing
-                    : html`<span class="field-title">${t(title)}</span>`}
+                ${title === undefined ? nothing : html`<span class="field-title">${title}</span>`}
                 <ha-selector
                     .hass=${this.hass}
                     .selector=${selectorFor(field)}

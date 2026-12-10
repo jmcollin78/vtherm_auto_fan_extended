@@ -411,13 +411,6 @@ function headingOfField(card: AutoFanConfigCard, label: string): string | undefi
     return fields?.previousElementSibling?.textContent?.trim();
 }
 
-/** The titles the card draws above the controls of a row, in drawn order. */
-function titlesOf(row: Element): (string | undefined)[] {
-    return Array.from(row.querySelectorAll(".field-title")).map((title) =>
-        title.textContent?.trim(),
-    );
-}
-
 /** The neutral notices the card draws, in document order. */
 function infoNoticesOf(card: AutoFanConfigCard): string[] {
     const notices = card.shadowRoot?.querySelectorAll(".notice.info") ?? [];
@@ -702,37 +695,76 @@ describe("the sections of the card", () => {
         ]);
     });
 
-    it("draws a title above each control of the settings row, so the boxes align", async () => {
+    it("titles a boxed number above its box, and only that kind of control", async () => {
         const hass = createFakeHass();
         installServer(hass, server);
         const card = await renderCard(hass);
 
-        // An entity picker draws its label above the picker while a box-mode
-        // number draws it inside the box, so a mixed row would start its boxes
-        // one label height apart. The card draws a title above all three.
+        // A boxed number hands its label to its own box, where it floats inside,
+        // while the entity picker draws a real label above its own: without a
+        // leading line the three settings of the row would start at two
+        // different offsets. The card draws that line for the boxed numbers
+        // only, so no control ends up carrying the same wording twice.
+        const titles = Array.from(
+            card.shadowRoot?.querySelectorAll(".field-title") ?? [],
+        ).map((title) => title.textContent?.trim());
+        expect(titles).toEqual([
+            "Hysteresis",
+            "Minimum delay between changes (minutes)",
+        ]);
+
+        for (const label of [
+            "Hysteresis",
+            "Minimum delay between changes (minutes)",
+        ]) {
+            const field = fieldOf(card, label);
+            // The title is the leading line of its own field, right above it.
+            expect(field.firstElementChild?.classList.contains("field-title")).toBe(true);
+            expect(field.firstElementChild?.textContent?.trim()).toBe(label);
+        }
+
+        // The picker is not titled: its own label already leads it.
+        expect(fieldOf(card, "Fan-mode source entity").querySelector(".field-title")).toBeNull();
+
+        // A threshold is a boxed number too, but it fills a grid where every
+        // cell hides its label the same way: no cell of it is out of line.
+        expect(fieldOf(card, thresholdLabel("on_low")).querySelector(".field-title")).toBeNull();
+
+        // The title keeps the case and wording Home Assistant uses: it is not a
+        // heading, and no style of the card upper-cases it. The metrics below
+        // are the ones Home Assistant gives its own label, so a titled field
+        // and a self-labelled one line up.
+        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+        const rule = /\.field-title\s*\{([^}]*)\}/.exec(styleTextOf(card));
+        expect(rule?.[1]).toContain("display: block");
+        // The 8px below the title is the gap Home Assistant itself leaves
+        // between its own label and the box the picker draws.
+        expect(rule?.[1]).toMatch(/margin:\s*0(px)?\s+0(px)?\s+8px/);
+        expect(rule?.[1]).not.toContain("text-transform");
+        expect(rule?.[1]).not.toContain("letter-spacing");
+    });
+
+    it("names every control through Home Assistant's label, never a title of its own", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // Whatever the titles above, a control is named by the label it carries:
+        // dropping it for the card's own wording would take the accessible name
+        // away, and a title is decoration rather than the name of the field.
         const row = fieldOf(card, "Hysteresis").parentElement;
         expect(row).not.toBeNull();
-        expect(titlesOf(row as Element)).toEqual([
+        const labels = Array.from((row as Element).querySelectorAll("ha-selector")).map(
+            (control) => (control as Control).label,
+        );
+        expect(labels).toEqual([
             "Fan-mode source entity",
             "Hysteresis",
             "Minimum delay between changes (minutes)",
         ]);
 
-        // A title is a title, not a heading: a heading per field would add three
-        // entries to the outline of the card.
+        // The groups keep their headings: a field is not a section.
         expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
-
-        // The other groups do not mix kinds inside one row, so they get none of
-        // these titles: the thresholds, the switch, the rest mode and the
-        // patterns keep Home Assistant's own labels.
-        const titled = new Set(titlesOf(card.shadowRoot as unknown as Element));
-        expect(titled.size).toBe(3);
-        expect(titlesOf(fieldOf(card, "Enable the auto fan").parentElement as Element)).toEqual(
-            [],
-        );
-        expect(titlesOf(fieldOf(card, thresholdLabel("off")).parentElement as Element)).toEqual(
-            [],
-        );
     });
 
     it("draws the switch before the rest mode, whatever the order of the transport", async () => {

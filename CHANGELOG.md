@@ -12,6 +12,20 @@ its section is dated and moved here from `[Unreleased]`.
 
 ## [Unreleased]
 
+### Changed
+
+- **The three settings of the first row now start at the same height.** Home
+  Assistant places a selector's label differently per selector: an entity picker
+  draws a `<label>` above its box, while a number in `box` mode floats it inside
+  a control that is one label shorter — so the two number boxes of `Hysteresis`
+  and `Minimum delay` began above the entity box beside them. The card now draws
+  that leading line itself for those two fields, with the very text Home
+  Assistant uses for their label — same wording, same case, no upper-casing and
+  no letter-spacing — and with the metrics of Home Assistant's own label, so the
+  three cells line up. Nothing is named twice: the entity picker keeps drawing
+  its own label, and the placeholder of each number box is unchanged. The
+  thresholds are left alone, since their grid hides every label the same way.
+
 ## [1.2.0-beta1] — 2026-12-09
 
 ### Added
