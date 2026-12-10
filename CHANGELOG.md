@@ -60,6 +60,25 @@ its section is dated and moved here from `[Unreleased]`.
   latent bug: an `input_select` stored in an entry was written to with
   `select.select_option` and silently ignored. Entries that declare no entity,
   or a `select`, behave exactly as before.
+- **The general settings are drawn on two rows.** `Fan-mode source entity`,
+  `Hysteresis` and `Minimum delay` keep sharing the first row, and the exclusion
+  patterns take a full-width row of their own below them instead of being the
+  last cell of the same grid. Each pattern is now an input block of its own,
+  three blocks per line, with a delete action per block and an action that
+  appends an empty one; the setting is still a list of strings and the payload
+  it sends is unchanged — blank blocks are dropped and an emptied list is saved
+  as `[]`, so clearing every pattern stays possible. The patterns used to share
+  one multi-line control, which grew with the list and left the settings beside
+  it floating.
+- **The card says when the fan modes it shows are still the saved ones.** The
+  per-`fan_mode` thresholds and the rest-mode list are reconciled from the saved
+  configuration, so changing `Fan-mode source entity` cannot refresh them before
+  a save. While the draft names another entity than the saved one, the card says
+  so next to the field and shows, read-only, the modes that entity offers right
+  now — its `options` when it is usable, otherwise the `fan_modes` of the
+  underlying climate, which is the fallback the plugin itself applies. Nothing
+  is sent, no field is created, and the indication goes away at the next save or
+  discard.
 - **A climate without `fan_modes` is no longer inert.** The auto fan reports
   itself as configured from the effective fan-mode list rather than from the
   climate's own, so a select that supplies the modes is enough, and its entities
@@ -74,12 +93,6 @@ its section is dated and moved here from `[Unreleased]`.
   button once a value was stored — which left a declared fan-mode select entity
   with no way out of the card. The flag is now bound to off explicitly, so the
   marker is gone and a stored entity can be cleared and saved away.
-
-- **The exclusion patterns no longer take the whole width of the card.** The
-  list of patterns was the one field drawn on a full row, so the settings group
-  spent a line per field where the grid holds three. It now sits in a column
-  like every other field, and the card caps each column at its content instead
-  of letting a wide control stretch it.
 
 **Backward compatibility.** An entry that declares no select behaves exactly as
 before: the underlying climate's `fan_modes` are the list, the climate receives

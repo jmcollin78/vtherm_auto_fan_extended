@@ -80,6 +80,15 @@ function thresholdLabel(fanMode: string): string {
     return `Threshold “${fanMode}”`;
 }
 
+/** The message the card draws while a picked source entity waits for a save. */
+const SAVE_TO_APPLY =
+    "Save to refresh the fan modes. Until then the settings below still describe the saved configuration.";
+
+/** The read-only indication of the modes a picked source entity offers. */
+function offeredText(modes: readonly string[]): string {
+    return `This choice offers: ${modes.join(", ")}.`;
+}
+
 /** What the fake integration holds, and how it answers. */
 interface Server {
     /** The values in effect, by key. */
@@ -301,6 +310,41 @@ function controlsOf(card: AutoFanConfigCard): Control[] {
     return Array.from(card.shadowRoot?.querySelectorAll("ha-selector") ?? []) as Control[];
 }
 
+/** The row that holds the pattern blocks. */
+function patternRowOf(card: AutoFanConfigCard): HTMLElement {
+    const found = card.shadowRoot?.querySelector(".pattern-row") ?? null;
+    if (!(found instanceof HTMLElement)) {
+        throw new Error("The card draws no row of exclusion patterns");
+    }
+    return found;
+}
+
+/** The pattern blocks, in the order they are drawn. */
+function patternBlocksOf(card: AutoFanConfigCard): HTMLElement[] {
+    const row = patternRowOf(card);
+    return Array.from(row.querySelectorAll(".pattern")) as HTMLElement[];
+}
+
+/** The controls of the pattern blocks, in the order they are drawn. */
+function patternControlsOf(card: AutoFanConfigCard): Control[] {
+    return patternBlocksOf(card).map((block) => {
+        const control = block.querySelector("ha-selector");
+        if (!(control instanceof HTMLElement)) {
+            throw new Error("A pattern block holds no control");
+        }
+        return control as Control;
+    });
+}
+
+/** The delete button of the block drawn at a position. */
+function patternRemoveButtonOf(card: AutoFanConfigCard, index: number): HTMLButtonElement {
+    const button = patternBlocksOf(card)[index]?.querySelector("button") ?? null;
+    if (!(button instanceof HTMLButtonElement)) {
+        throw new Error(`The pattern block at ${index} has no button`);
+    }
+    return button;
+}
+
 /** The control of a field, by its label. */
 function selectorOf(card: AutoFanConfigCard, label: string): Control {
     const found = controlsOf(card).find((control) => control.label === label);
@@ -365,6 +409,33 @@ function headingsOf(card: AutoFanConfigCard): (string | undefined)[] {
 function headingOfField(card: AutoFanConfigCard, label: string): string | undefined {
     const fields = fieldOf(card, label).parentElement;
     return fields?.previousElementSibling?.textContent?.trim();
+}
+
+/** The neutral notices the card draws, in document order. */
+function infoNoticesOf(card: AutoFanConfigCard): string[] {
+    const notices = card.shadowRoot?.querySelectorAll(".notice.info") ?? [];
+    return Array.from(notices).map((notice) => notice.textContent?.trim() ?? "");
+}
+
+/**
+ * Register the climate of the thermostat with the fan modes it offers.
+ *
+ * `getEntryEntities` answers empty values until both registries hold the entry,
+ * and the entry is found by the identifiers of its device: without these three
+ * calls the card sees no climate at all, which is a different case.
+ */
+function seedClimate(hass: FakeHass, fanModes: readonly string[]): void {
+    hass.setDevice({
+        id: "device-1",
+        identifiers: [["versatile_thermostat", THERMOSTAT_ID]],
+        name: "Living room",
+    });
+    hass.setEntity({
+        entity_id: "climate.living_room",
+        platform: "versatile_thermostat",
+        device_id: "device-1",
+    });
+    hass.setState("climate.living_room", "heat", { fan_modes: [...fanModes] });
 }
 
 let server: Server;
@@ -436,7 +507,8 @@ describe("the read and the local draft", () => {
         expect(selectorOf(card, thresholdLabel("on_low")).value).toBe(0.5);
         expect(selectorOf(card, "Rest mode").value).toBe("off");
         expect(selectorOf(card, "Enable the auto fan").value).toBe(true);
-        expect(selectorOf(card, "Exclusion patterns").value).toEqual([]);
+        // No stored pattern still draws one block to type in, left empty.
+        expect(patternControlsOf(card).map((control) => control.value)).toEqual([""]);
 
         expect(buttonOf(card, "Save").disabled).toBe(true);
         expect(buttonOf(card, "Discard").disabled).toBe(true);
@@ -571,12 +643,56 @@ describe("the sections of the card", () => {
         installServer(hass, server);
         const card = await renderCard(hass);
 
+        // The exclusion patterns have a group of their own, drawn without a
+        // heading, so the three headings stay the ones of the settings.
         expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
 
         expect(headingOfField(card, thresholdLabel("on_low"))).toBe("Thresholds");
         expect(headingOfField(card, "Enable the auto fan")).toBe("Control");
         expect(headingOfField(card, "Rest mode")).toBe("Control");
-        expect(headingOfField(card, "Exclusion patterns")).toBe("Settings");
+        expect(headingOfField(card, "Hysteresis")).toBe("Settings");
+    });
+
+    it("draws the exclusion patterns below the settings row, with no heading", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The patterns sit in a group of their own, drawn after the settings
+        // row: no heading separates them, and the settings row comes first.
+        const settings = fieldOf(card, "Hysteresis").closest(".fields");
+        expect(settings).not.toBeNull();
+
+        const rows = Array.from(card.shadowRoot?.querySelectorAll(".fields, .pattern-row") ?? []);
+        const patterns = patternRowOf(card);
+        expect(rows.indexOf(settings as Element)).toBeLessThan(rows.indexOf(patterns));
+        // The blocks are drawn without a section heading of their own.
+        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+    });
+
+    it("keeps exactly the one-line settings on the settings row", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The user asked for one row with three settings: the entity picker and
+        // the two numbers. The list of patterns lives on a row of its own, so
+        // adding a pattern never stretches or shifts this row.
+        const labels = Array.from(
+            card.shadowRoot?.querySelectorAll(".fields") ?? [],
+        )
+            .map((row) =>
+                Array.from(row.querySelectorAll("ha-selector")).map(
+                    (control) => (control as Control).label,
+                ),
+            )
+            .find((row) => row.includes("Hysteresis"));
+
+        expect(labels).toEqual([
+            "Fan-mode source entity",
+            "Hysteresis",
+            "Minimum delay between changes (minutes)",
+        ]);
     });
 
     it("draws the switch before the rest mode, whatever the order of the transport", async () => {
@@ -725,9 +841,15 @@ describe("the select entity of the fan modes", () => {
             rankOf(FIELD_EXCLUSION_PATTERNS),
         );
 
-        const drawn = controlsOf(card).map((control) => control.label);
-        expect(drawn.indexOf("Fan-mode source entity")).toBeLessThan(
-            drawn.indexOf("Exclusion patterns"),
+        // The patterns are drawn below the whole settings row, so the picker
+        // necessarily comes first; the row order is what tells them apart.
+        const settings = fieldOf(card, "Fan-mode source entity").closest(".fields");
+        const rows = Array.from(card.shadowRoot?.querySelectorAll(".fields, .pattern-row") ?? []);
+        expect(rows.indexOf(settings as Element)).toBeLessThan(
+            rows.indexOf(patternRowOf(card)),
+        );
+        expect(controlsOf(card).map((control) => control.label)).not.toContain(
+            "Exclusion patterns",
         );
     });
 
@@ -736,9 +858,10 @@ describe("the select entity of the fan modes", () => {
         installServer(hass, server);
         const card = await renderCard(hass);
 
+        // The settings group keeps the served order; the patterns have left it
+        // for a row of their own, so they are compared separately.
         const labels: Record<string, string> = {
             [FIELD_FAN_MODE_SELECT_ENTITY]: "Fan-mode source entity",
-            [FIELD_EXCLUSION_PATTERNS]: "Exclusion patterns",
             [FIELD_HYSTERESIS]: "Hysteresis",
             [FIELD_MIN_DELAY]: "Minimum delay between changes (minutes)",
         };
@@ -759,14 +882,171 @@ describe("the select entity of the fan modes", () => {
     });
 });
 
+describe("the stale fan modes of a changed source entity", () => {
+    /** The thresholds the card draws, by fan mode, in the order they are shown. */
+    function thresholdsOf(card: AutoFanConfigCard): string[] {
+        return controlsOf(card)
+            .map((control) => control.label ?? "")
+            .filter((label) => label.startsWith("Threshold “"))
+            .map((label) => label.slice("Threshold “".length, -1));
+    }
+
+    it("says a save is needed, and offers what the picked entity holds", async () => {
+        const hass = createFakeHass();
+        hass.setState("select.other_modes", "off", {
+            options: ["off", "boost", "turbo"],
+        });
+        server.values[FIELD_FAN_MODE_SELECT_ENTITY] = "select.fan_modes";
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // Nothing is drawn for a draft that matches: there is nothing to announce.
+        expect(infoNoticesOf(card)).toEqual([]);
+
+        selectorOf(card, "Fan-mode source entity").change("select.other_modes");
+        await settle(card);
+
+        // The two paragraphs sit under the picker, in that order: the message
+        // first, then what the picked entity offers.
+        expect(infoNoticesOf(card)).toEqual([
+            SAVE_TO_APPLY,
+            offeredText(["off", "boost", "turbo"]),
+        ]);
+        // Reading the state the card already holds is not a request: the
+        // integration has not been asked anything, and nothing was written.
+        expect(server.writes).toBe(0);
+
+        // The indication is not a field and not a threshold: the settings below
+        // still describe the saved configuration.
+        expect(thresholdsOf(card)).toEqual([...FAN_MODES]);
+        expect(selectorOf(card, "Fan-mode source entity").value).toBe("select.other_modes");
+    });
+
+    it("drops the message and the indication when the draft matches again", async () => {
+        const hass = createFakeHass();
+        hass.setState("select.other_modes", "off", { options: ["off", "turbo"] });
+        server.values[FIELD_FAN_MODE_SELECT_ENTITY] = "select.fan_modes";
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, "Fan-mode source entity").change("select.other_modes");
+        await settle(card);
+        expect(infoNoticesOf(card)).toHaveLength(2);
+
+        // Discarding puts the draft back to what was loaded, so the card has
+        // nothing left to announce.
+        buttonOf(card, "Discard").click();
+        await settle(card);
+
+        expect(infoNoticesOf(card)).toEqual([]);
+        expect(selectorOf(card, "Fan-mode source entity").value).toBe("select.fan_modes");
+        expect(server.writes).toBe(0);
+    });
+
+    it("drops the message once the save has applied the new entity", async () => {
+        const hass = createFakeHass();
+        hass.setState("select.other_modes", "off", { options: ["off", "turbo"] });
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, "Fan-mode source entity").change("select.other_modes");
+        await settle(card);
+        expect(infoNoticesOf(card)).toHaveLength(2);
+
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        // The batch carried that one key, and the answer replaced the saved
+        // values: the draft and the saved value now agree.
+        expect(server.batches).toEqual([
+            { [FIELD_FAN_MODE_SELECT_ENTITY]: "select.other_modes" },
+        ]);
+        expect(server.writes).toBe(1);
+        expect(infoNoticesOf(card)).toEqual([]);
+        expect(textOf(card)).toContain("The configuration was saved.");
+    });
+
+    it("falls back to the climate when the picked entity offers nothing usable", async () => {
+        const hass = createFakeHass();
+        // Deliberately not the saved list: the assertion below must tell the
+        // climate apart from the last resort, which is the saved configuration.
+        const climateModes = ["off", "eco", "turbo"];
+        seedClimate(hass, climateModes);
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // `unavailable` and `unknown` are the two states the plugin refuses,
+        // and an available entity with no `options` attribute is refused too:
+        // all three fall back to the fan modes of the climate.
+        for (const [entityId, state, attributes] of [
+            ["select.unavailable_modes", "unavailable", { options: ["off", "turbo"] }],
+            ["select.unknown_modes", "unknown", { options: ["off", "turbo"] }],
+            ["select.bare_modes", "off", {}],
+        ] as const) {
+            hass.setState(entityId, state, attributes);
+            selectorOf(card, "Fan-mode source entity").change(entityId);
+            await settle(card);
+
+            expect(infoNoticesOf(card)).toEqual([
+                SAVE_TO_APPLY,
+                offeredText(climateModes),
+            ]);
+        }
+    });
+
+    it("falls back to the saved modes when there is no climate to read", async () => {
+        const hass = createFakeHass();
+        // No device and no entity of the entry: the card resolves no climate,
+        // which is the case of a dashboard opened before the registry is ready.
+        hass.setState("select.bare_modes", "off", {});
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        selectorOf(card, "Fan-mode source entity").change("select.bare_modes");
+        await settle(card);
+
+        // The saved list is the last resort, so the card never claims there are
+        // no fan modes at all when it simply cannot resolve one.
+        expect(infoNoticesOf(card)).toEqual([SAVE_TO_APPLY, offeredText(FAN_MODES)]);
+    });
+
+    it("never turns the indication into a field of the card", async () => {
+        const hass = createFakeHass();
+        hass.setState("select.other_modes", "off", { options: ["off", "boost"] });
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // A `rest_mode` the saved configuration does not hold would be refused
+        // by `validate_values`, so the card must not offer `boost` anywhere.
+        const before = controlsOf(card).map((control) => control.label);
+        selectorOf(card, "Fan-mode source entity").change("select.other_modes");
+        await settle(card);
+        const after = controlsOf(card).map((control) => control.label);
+
+        // The indication is drawn: the assertions below are about what it is not.
+        expect(infoNoticesOf(card)).toHaveLength(2);
+
+        expect(after).toEqual(before);
+        expect(after).not.toContain(thresholdLabel("boost"));
+        expect(textOf(card)).not.toContain(thresholdLabel("boost"));
+
+        // The indication carries no control of its own either.
+        const notices = card.shadowRoot?.querySelectorAll(".notice.info") ?? [];
+        for (const notice of Array.from(notices)) {
+            expect(notice.querySelector("ha-selector")).toBeNull();
+            expect(notice.querySelector("input")).toBeNull();
+        }
+    });
+});
+
 describe("the width of a field", () => {
-    it("keeps the exclusion patterns on one column, like every other field", async () => {
+    it("keeps every setting on a column of the settings row", async () => {
         const hass = createFakeHass();
         installServer(hass, server);
         const card = await renderCard(hass);
 
-        // The fields sit in the columns of the card, three of them across:
-        // no field claims the full row.
+        // The settings sit in the columns of the card, three of them across:
+        // no setting claims the full row.
         const style = styleTextOf(card);
         expect(style).toContain("repeat(auto-fill, minmax(min(300px, 100%), 1fr))");
 
@@ -779,6 +1059,24 @@ describe("the width of a field", () => {
         // A column is narrower than the control's natural width, so the row has
         // to be allowed to shrink below it instead of stretching the column.
         expect(style).toContain("min-width: 0");
+    });
+
+    it("draws the pattern blocks in their own grid, three across when it fits", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_EXCLUSION_PATTERNS] = ["a", "b", "c"];
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The blocks have left the columns of the settings row for a grid of
+        // their own: three blocks fit on one line on a wide card, and the grid
+        // gives way to fewer rather than squeeze a block below its minimum.
+        const style = styleTextOf(card);
+        expect(style).toContain("repeat(auto-fit, minmax(min(240px, 100%), 1fr))");
+        expect(patternControlsOf(card).length).toBe(3);
+
+        // The full card is wider than the three blocks and their gaps, so three
+        // of them land on one line.
+        expect(patternRowOf(card).className).toBe("pattern-row");
     });
 });
 
@@ -903,6 +1201,124 @@ describe("a refusal", () => {
     });
 });
 
+describe("the pattern blocks", () => {
+    it("draws one block per stored pattern", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_EXCLUSION_PATTERNS] = ["on_high", "off"];
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // One block per pattern, in the stored order, each labelled with its
+        // position so a delete names the block it removes.
+        const controls = patternControlsOf(card);
+        expect(controls.map((control) => control.value)).toEqual(["on_high", "off"]);
+        expect(controls.map((control) => control.label)).toEqual([
+            "Exclusion pattern 1",
+            "Exclusion pattern 2",
+        ]);
+        // A block holds one pattern: no multi-line list of its own.
+        for (const control of controls) {
+            expect(control.selector).toEqual({ text: {} });
+            expect(control.required).toBe(false);
+        }
+    });
+
+    it("appends a block on the add action and sends the filled ones", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_EXCLUSION_PATTERNS] = ["on_high"];
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // An empty list still draws a block to type in: a stored empty list, or
+        // none at all, must not leave the user with no place to add a pattern.
+        buttonOf(card, "Add a pattern").click();
+        await settle(card);
+
+        expect(patternControlsOf(card).length).toBe(2);
+        // An untouched block is not a change: nothing differs from the stored
+        // list yet, so the card does not claim there is something to save.
+        expect(textOf(card)).not.toContain("There are unsaved changes.");
+
+        patternControlsOf(card)[1]?.change("off");
+        await settle(card);
+        expect(textOf(card)).toContain("There are unsaved changes.");
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.writes).toBe(1);
+        expect(server.values[FIELD_EXCLUSION_PATTERNS]).toEqual(["on_high", "off"]);
+    });
+
+    it("drops a block the user never filled", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_EXCLUSION_PATTERNS] = ["on_high"];
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // An untouched block is a place to type, not a pattern: the integration
+        // refuses an empty one, so it never travels.
+        buttonOf(card, "Add a pattern").click();
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        // Nothing changed, so nothing is sent at all.
+        expect(server.writes).toBe(0);
+        expect(patternControlsOf(card).length).toBe(2);
+
+        // Filling the block then saves it, in the drawn order.
+        patternControlsOf(card)[1]?.change("off");
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.writes).toBe(1);
+        expect(server.values[FIELD_EXCLUSION_PATTERNS]).toEqual(["on_high", "off"]);
+    });
+
+    it("removes the block of a pattern, and the others keep their order", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_EXCLUSION_PATTERNS] = ["a", "b", "c", "d"];
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        patternRemoveButtonOf(card, 2).click();
+        await settle(card);
+        expect(patternControlsOf(card).map((control) => control.value)).toEqual([
+            "a",
+            "b",
+            "d",
+        ]);
+
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.writes).toBe(1);
+        expect(server.values[FIELD_EXCLUSION_PATTERNS]).toEqual(["a", "b", "d"]);
+    });
+
+    it("saves an empty list when every block is removed", async () => {
+        const hass = createFakeHass();
+        server.values[FIELD_EXCLUSION_PATTERNS] = ["a"];
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        patternRemoveButtonOf(card, 0).click();
+        await settle(card);
+
+        // The row keeps one empty block to type in, but the draft holds no
+        // pattern: a save sends the empty list rather than dropping the key.
+        expect(patternControlsOf(card).map((control) => control.value)).toEqual([""]);
+
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.writes).toBe(1);
+        expect(server.batches[0]).toEqual({ [FIELD_EXCLUSION_PATTERNS]: [] });
+        expect(server.values[FIELD_EXCLUSION_PATTERNS]).toEqual([]);
+    });
+});
+
 describe("a change of the participants", () => {
     it("stops offering the threshold of a fan mode the patterns excluded", async () => {
         const hass = createFakeHass();
@@ -914,7 +1330,9 @@ describe("a change of the participants", () => {
         );
 
         // `on_high` stops participating: its threshold entity, and so its field, goes.
-        selectorOf(card, "Exclusion patterns").change(["on_high"]);
+        buttonOf(card, "Add a pattern").click();
+        await settle(card);
+        patternControlsOf(card)[0]?.change("on_high");
         await settle(card);
         buttonOf(card, "Save").click();
         await settle(card);

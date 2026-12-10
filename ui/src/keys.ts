@@ -70,24 +70,41 @@ export function thresholdFanMode(key: string): string {
 /**
  * The groups a field is drawn under.
  *
- * The three of them say what a key *is*, which is what decides where a user
- * looks for it: the thresholds tune each `fan_mode`, the state of the feature is
- * held by two entities of the thermostat, and the rest is the configuration the
- * integration stores for itself.
+ * They say what a key *is*, which is what decides where a user looks for it: the
+ * thresholds tune each `fan_mode`, the state of the feature is held by two
+ * entities of the thermostat, the rest is the configuration the integration
+ * stores for itself, and the exclusion patterns are the only setting that is a
+ * list and is therefore drawn on a row of its own rather than in the columns of
+ * the settings row.
  */
 export const GROUP_THRESHOLDS = "group.thresholds";
 export const GROUP_CONTROL = "group.control";
 export const GROUP_GENERAL = "group.general";
+export const GROUP_EXCLUSIONS = "group.exclusions";
 
 /** The keys that are the state of the feature, held by its own entities. */
 const CONTROL_KEYS: ReadonlySet<string> = new Set([FIELD_ENABLED, FIELD_REST_MODE]);
+
+/**
+ * The keys drawn as a list of blocks rather than as one control in a column.
+ *
+ * The exclusion patterns are a list, and the control that edits a list is as
+ * tall and as wide as the list it holds: drawn in a column of the settings grid
+ * it would swallow that column. A group of their own gives them the full width
+ * and keeps the one-line settings on a row that does not move when a pattern is
+ * added.
+ */
+const LIST_KEYS: ReadonlySet<string> = new Set([FIELD_EXCLUSION_PATTERNS]);
 
 /** The group a field key is drawn under. */
 export function groupOf(key: string): string {
     if (isThresholdKey(key)) {
         return GROUP_THRESHOLDS;
     }
-    return CONTROL_KEYS.has(key) ? GROUP_CONTROL : GROUP_GENERAL;
+    if (CONTROL_KEYS.has(key)) {
+        return GROUP_CONTROL;
+    }
+    return LIST_KEYS.has(key) ? GROUP_EXCLUSIONS : GROUP_GENERAL;
 }
 
 /**
@@ -108,7 +125,13 @@ export function rankOf(key: string): number {
     return FIELD_RANKS[key] ?? 0;
 }
 
-/** The heading drawn above each group, in the order the card draws them. */
+/**
+ * The heading drawn above each group, in the order the card draws them.
+ *
+ * A group with no entry is drawn without a heading. `GROUP_EXCLUSIONS` is left
+ * out on purpose: it holds a single setting whose own label names it, and a
+ * heading over one row would read as a section of its own.
+ */
 export const GROUP_TITLES: Readonly<Record<string, MessageKey>> = {
     [GROUP_CONTROL]: "config.group.control",
     [GROUP_THRESHOLDS]: "config.group.thresholds",

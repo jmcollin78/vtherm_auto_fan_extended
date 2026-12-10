@@ -18,13 +18,19 @@
 
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
+import type { HaSelector } from "@vtherm/dashboard-sdk";
 
 import { AutoFanElement } from "./base.js";
 import { errorCodeOf, readConfig, saveConfig } from "./config-api.js";
 import type { ConfigPayload, FieldPayload, SavePayload } from "./config-api.js";
+import { climateOf, stateOf } from "./entities.js";
 import { selectorFor } from "./fields.js";
 import {
+    FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
+    FIELD_REST_MODE,
     GROUP_CONTROL,
+    GROUP_EXCLUSIONS,
     GROUP_TITLES,
     GROUP_THRESHOLDS,
     groupOf,
@@ -36,9 +42,20 @@ import { t, translateOr } from "./translations.js";
 
 /** A message shown above the fields after a save or a failed read. */
 interface Notice {
-    readonly kind: "success" | "error";
+    /** `info` is neutral: it says something the user has to know, not a result. */
+    readonly kind: "success" | "error" | "info";
     readonly text: string;
 }
+
+/**
+ * The selector of one pattern block: a single-line text box.
+ *
+ * The patterns are a list, so the SDK would draw them as one multi-line
+ * control. The card draws one box per pattern instead, which is a plain text
+ * selector: it is written here rather than derived, because the derivation of
+ * `fields.ts` only reaches a text box through the list kind.
+ */
+const PATTERN_SELECTOR: HaSelector = { text: {} };
 
 /** The heading of a field, or `undefined` when the key has no catalog entry. */
 function labelOf(field: FieldPayload): string {
@@ -87,6 +104,55 @@ function coerce(field: FieldPayload, value: unknown): unknown {
         return null;
     }
     return Number.isInteger(field.step) ? Math.round(parsed) : parsed;
+}
+
+/**
+ * The pattern list of a draft, as the blocks draw it.
+ *
+ * The list is read defensively: a draft whose key is not a list of strings —
+ * a payload from another integration version, say — draws as no pattern at all
+ * rather than throwing the whole card away.
+ */
+function patternListOf(draft: Readonly<Record<string, unknown>>): readonly string[] {
+    const value = draft[FIELD_EXCLUSION_PATTERNS];
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    return value.filter((item): item is string => typeof item === "string");
+}
+
+/**
+ * The pattern list as it is saved: the filled blocks only, in the drawn order.
+ *
+ * A block is a place to type, so an untouched one has to disappear on the way
+ * out; the integration refuses an empty pattern, and a list holding holes would
+ * ask it to. The order the user sees is kept, so a pattern never moves.
+ */
+function savedPatternsOf(patterns: readonly string[]): readonly string[] {
+    return patterns.filter((pattern) => pattern !== "");
+}
+
+/**
+ * The fan-mode source entity a value declares, as the integration reads it.
+ *
+ * A missing key, an empty string, and a value that is not a string all mean
+ * "no entity" to the integration, so they compare equal here: the card must
+ * not announce a difference that a save would not see.
+ */
+function sourceEntityOf(values: Readonly<Record<string, unknown>>): string | null {
+    const value = values[FIELD_FAN_MODE_SELECT_ENTITY];
+    return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** The options an entity offers, or an empty list when its attributes hold none. */
+function offeredOptionsOf(
+    attributes: Readonly<Record<string, unknown>> | undefined,
+): readonly string[] {
+    const options = attributes?.["options"];
+    if (!Array.isArray(options)) {
+        return [];
+    }
+    return options.filter((option): option is string => typeof option === "string");
 }
 
 /** The editor of the auto fan configuration. */
@@ -171,6 +237,33 @@ export class AutoFanConfigCard extends AutoFanElement {
                stretch the whole column instead of shrinking to it. */
             min-width: 0;
         }
+        .pattern-row {
+            /* The patterns are a list, so they are drawn as blocks on their own
+               line rather than as one control in a column of the settings row:
+               a multi-line list control stretches its column to its own height
+               and leaves the other settings floating beside it. auto-fit with a
+               floor width keeps three blocks per line on a wide card and drops
+               to fewer rather than squeezing one below a usable width. */
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+            column-gap: 16px;
+            align-items: start;
+            margin: 12px 0 0;
+        }
+        .pattern {
+            display: flex;
+            align-items: flex-start;
+            gap: 4px;
+            margin: 0 0 12px;
+            min-width: 0;
+        }
+        .pattern ha-selector {
+            flex: 1 1 auto;
+            min-width: 0;
+        }
+        .pattern-row-actions {
+            margin: 0 0 12px;
+        }
         .error {
             display: block;
             margin: 4px 0 0;
@@ -189,6 +282,10 @@ export class AutoFanConfigCard extends AutoFanElement {
         .notice.error {
             background: var(--error-color);
             color: var(--text-primary-color);
+        }
+        .notice.info {
+            background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+            color: var(--primary-text-color);
         }
         .empty {
             margin: 0;
@@ -279,6 +376,66 @@ export class AutoFanConfigCard extends AutoFanElement {
     }
 
     /**
+     * Whether the draft names another fan-mode source entity than the saved one.
+     *
+     * The offered fan modes describe what the integration has reconciled, and it
+     * reconciles only on a save: while this is true, what the card draws below
+     * the field is the configuration in effect, not the one being prepared.
+     */
+    private get _sourceChanged(): boolean {
+        return sourceEntityOf(this._draft) !== sourceEntityOf(this._values);
+    }
+
+    /**
+     * The fan modes the draft source entity offers right now.
+     *
+     * The card reads the state it already holds, without asking the integration
+     * for anything: the options of the declared entity when it is usable, else
+     * the `fan_modes` of the underlying climate, which is the fallback the plugin
+     * applies in the same situation. The saved list is the last resort, so an
+     * unknown entity never makes the card claim there are no fan modes at all.
+     */
+    private get _draftModes(): readonly string[] {
+        const declared = sourceEntityOf(this._draft);
+        if (declared !== null && this.hass !== undefined) {
+            const state = stateOf(this.hass, declared);
+            if (
+                state !== undefined &&
+                state.state !== "unavailable" &&
+                state.state !== "unknown"
+            ) {
+                const offered = offeredOptionsOf(state.attributes);
+                if (offered.length > 0) {
+                    return offered;
+                }
+            }
+            const climate = climateOf(this.hass, this.thermostatId);
+            if (climate !== undefined) {
+                const fanModes = stateOf(this.hass, climate)?.attributes["fan_modes"];
+                if (Array.isArray(fanModes)) {
+                    const usable = fanModes.filter(
+                        (mode): mode is string => typeof mode === "string",
+                    );
+                    if (usable.length > 0) {
+                        return usable;
+                    }
+                }
+            }
+        }
+        return this._savedModes();
+    }
+
+    /** The fan modes of the saved configuration, as the served fields describe them. */
+    private _savedModes(): readonly string[] {
+        const fields = this._payload?.fields ?? [];
+        const rest = fields.find((field) => field.key === FIELD_REST_MODE);
+        if (rest?.options !== undefined && rest.options.length > 0) {
+            return rest.options;
+        }
+        return fields.filter((field) => isThresholdKey(field.key)).map((field) => thresholdFanMode(field.key));
+    }
+
+    /**
      * The keys of the draft that differ from what was loaded.
      *
      * This is the boundary the batch crosses to become JSON, so no value may
@@ -290,8 +447,17 @@ export class AutoFanConfigCard extends AutoFanElement {
     private get _changes(): Record<string, unknown> {
         const changes: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(this._draft)) {
-            if (value !== undefined && !sameValue(value, this._values[key])) {
-                changes[key] = value;
+            // A blank pattern block is a place to type, not a pattern: the list
+            // is compared and sent without those, so adding a block and saving
+            // an untouched one never asks the integration to store an empty
+            // pattern. Those blocks still live in the draft while they are
+            // drawn, which is what keeps the last removal from erasing the row.
+            const outgoing =
+                key === FIELD_EXCLUSION_PATTERNS
+                    ? savedPatternsOf(patternListOf(this._draft))
+                    : value;
+            if (outgoing !== undefined && !sameValue(outgoing, this._values[key])) {
+                changes[key] = outgoing;
             }
         }
         return changes;
@@ -441,11 +607,96 @@ export class AutoFanConfigCard extends AutoFanElement {
     }
 
     private _renderGroup(key: string, fields: readonly FieldPayload[]): TemplateResult {
+        if (key === GROUP_EXCLUSIONS) {
+            return this._renderPatterns();
+        }
         const title = GROUP_TITLES[key];
         return html`
             ${title === undefined ? nothing : html`<h3>${t(title)}</h3>`}
             <div class="fields">${fields.map((field) => this._renderField(field))}</div>
         `;
+    }
+
+    /**
+     * Draw the exclusion patterns: one block per pattern, three blocks a line.
+     *
+     * The block count is the draft list, so an added block exists before its
+     * value does; the list itself is only rebuilt for the save, where a blank
+     * block is dropped. An empty list still gets one block, so the field is
+     * never invisible once the last pattern has been removed.
+     */
+    private _renderPatterns(): TemplateResult {
+        const patterns = patternListOf(this._draft);
+        const shown = patterns.length === 0 ? [""] : patterns;
+        const error = this._errors[FIELD_EXCLUSION_PATTERNS];
+        return html`
+            <div class="pattern-row">
+                ${shown.map((pattern, index) => this._renderPattern(pattern, index))}
+            </div>
+            <div class="pattern-row-actions">
+                <button @click=${() => this._onPatternAdded()}>
+                    ${t("config.action.add_pattern")}
+                </button>
+            </div>
+            ${error === undefined
+                ? nothing
+                : html`<span class="error"
+                      >${translateOr(`error.${error}`, "error.unknown")}</span
+                  >`}
+        `;
+    }
+
+    private _renderPattern(pattern: string, index: number): TemplateResult {
+        return html`
+            <div class="pattern">
+                <ha-selector
+                    .hass=${this.hass}
+                    .selector=${PATTERN_SELECTOR}
+                    .value=${pattern}
+                    .label=${t("config.pattern.label", { index: index + 1 })}
+                    .disabled=${this._busy}
+                    .required=${false}
+                    @value-changed=${(event: CustomEvent<{ value: unknown }>) =>
+                        this._onPatternChanged(index, event.detail.value)}
+                ></ha-selector>
+                <button @click=${() => this._onPatternRemoved(index)}>
+                    ${t("config.action.remove_pattern")}
+                </button>
+            </div>
+        `;
+    }
+
+    private _onPatternChanged(index: number, value: unknown): void {
+        const patterns = [...patternListOf(this._draft)];
+        patterns[index] = typeof value === "string" ? value : "";
+        this._writePatterns(patterns);
+    }
+
+    private _onPatternAdded(): void {
+        this._writePatterns([...patternListOf(this._draft), ""]);
+    }
+
+    /**
+     * Remove one block.
+     *
+     * Removing the last block leaves an empty list rather than an absent key,
+     * so the save clears the patterns instead of leaving them unmentioned.
+     */
+    private _onPatternRemoved(index: number): void {
+        const patterns = [...patternListOf(this._draft)];
+        patterns.splice(index, 1);
+        this._writePatterns(patterns);
+    }
+
+    private _writePatterns(patterns: readonly string[]): void {
+        this._draft = { ...this._draft, [FIELD_EXCLUSION_PATTERNS]: patterns };
+        if (this._errors[FIELD_EXCLUSION_PATTERNS] !== undefined) {
+            const next = { ...this._errors };
+            delete next[FIELD_EXCLUSION_PATTERNS];
+            this._errors = next;
+        }
+        this._notice = undefined;
+        this.requestUpdate();
     }
 
     /**
@@ -473,10 +724,34 @@ export class AutoFanConfigCard extends AutoFanElement {
                     @value-changed=${(event: CustomEvent<{ value: unknown }>) =>
                         this._onFieldChanged(field, event.detail.value)}
                 ></ha-selector>
+                ${field.key === FIELD_FAN_MODE_SELECT_ENTITY ? this._renderStaleModes() : nothing}
                 ${error === undefined
                     ? nothing
                     : html`<span class="error">${translateOr(`error.${error}`, "error.unknown")}</span>`}
             </div>
+        `;
+    }
+
+    /**
+     * Say that the modes below still describe the saved configuration, and which
+     * modes the draft entity offers instead.
+     *
+     * Nothing here is a field: the indication is drawn under the picker, it carries
+     * no key, it is never sent, and it never becomes a threshold. It says what the
+     * user is about to get, and the save stays the only way to get it.
+     */
+    private _renderStaleModes(): TemplateResult | typeof nothing {
+        if (!this._sourceChanged) {
+            return nothing;
+        }
+        const modes = this._draftModes;
+        return html`
+            <p class="notice info">${t("config.notice.save_to_apply")}</p>
+            ${modes.length === 0
+                ? nothing
+                : html`<p class="notice info">
+                      ${t("config.notice.draft_modes", { modes: modes.join(", ") })}
+                  </p>`}
         `;
     }
 
