@@ -200,18 +200,22 @@ per-source API, and SHALL be a no-op when the target VTherm cannot be resolved.
 
 ### Requirement: The fan-mode select entity is an optional stored setting
 
-The plugin SHALL accept an optional fan-mode `select` entity as part of a
-configuration entry, declared when the user creates the entry and changeable
-later. It SHALL be stored in the same single place as the other settings of the
-entry, so that the native form and the dashboard card read and write the same
-value.
-
-An entry SHALL stay valid without it, and the setting SHALL be removable, so a
-user can return to the underlying climate's list.
+The plugin SHALL accept an optional fan-mode source entity as part of a
+configuration entry, declared when the entry is created and changeable later. The
+accepted entity SHALL be a `select` or an `input_select`, stored and read
+identically. It SHALL live in the same single place as the other settings, so the
+native form and the dashboard card read and write the same value. An entry SHALL
+stay valid without it, and the setting SHALL be removable.
 
 #### Scenario: Declared while creating the entry
 
 - **WHEN** the user picks a `select` entity in the creation form
+- **THEN** the entry is created with that entity reference
+- **AND** the fan modes of the auto fan come from that entity
+
+#### Scenario: An input_select declared while creating the entry
+
+- **WHEN** the user picks an `input_select` entity in the creation form
 - **THEN** the entry is created with that entity reference
 - **AND** the fan modes of the auto fan come from that entity
 
@@ -232,11 +236,11 @@ user can return to the underlying climate's list.
 - **WHEN** the select entity was last written from the dashboard card
 - **THEN** the native reconfigure form shows it
 
-### Requirement: The select entity selector is restricted to the select domain
+### Requirement: The select entity selector accepts the fan-mode source domains
 
 The creation and reconfigure forms SHALL offer an entity selector restricted to
-the `select` domain, so a climate or a sensor cannot be declared in place of the
-fan-mode select.
+the domains that can publish a fan-mode list, namely `select` and `input_select`,
+so a climate or a sensor cannot be declared in place of the fan-mode select.
 
 The same restriction SHALL apply to every path that writes the setting, so the
 native form and the dashboard card cannot accept different entity domains.
@@ -252,6 +256,18 @@ native form and the dashboard card cannot accept different entity domains.
 
 - **WHEN** a `select` entity is submitted
 - **THEN** it is accepted
+
+#### Scenario: An input_select is accepted
+
+- **WHEN** an `input_select` entity is submitted
+- **THEN** it is accepted
+- **AND** it is stored like a `select` entity
+
+#### Scenario: A sensor is refused
+
+- **WHEN** a `sensor` entity is submitted as the fan-mode select
+- **THEN** the submission is refused
+- **AND** no value is written
 
 ### Requirement: The select entity is offered before the exclusion patterns
 

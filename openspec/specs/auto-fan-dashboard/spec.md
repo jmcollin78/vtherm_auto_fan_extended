@@ -164,11 +164,12 @@ rendered as an unknown value.
 
 The configuration card SHALL let the user edit the per-`fan_mode` thresholds,
 the hysteresis, the minimum delay, the rest mode, the enable switch, the
-exclusion patterns and the optional fan-mode select entity, and SHALL NOT offer
+exclusion patterns and the optional fan-mode source entity, and SHALL NOT offer
 any other setting.
 
-The fan-mode select entity SHALL be offered before the exclusion patterns, in the
-order the plugin serves the fields.
+The fan-mode source entity SHALL be offered before the exclusion patterns, in the
+order the plugin serves the fields. It SHALL accept a `select` or an
+`input_select`, since the list may live in either.
 
 #### Scenario: Editing a threshold
 
@@ -203,6 +204,11 @@ order the plugin serves the fields.
 #### Scenario: Choosing the fan-mode select entity
 
 - **WHEN** the user picks a select entity in the card and saves
+- **THEN** the stored fan-mode select entity is that entity
+
+#### Scenario: Choosing an input_select entity
+
+- **WHEN** the user picks an `input_select` entity in the card and saves
 - **THEN** the stored fan-mode select entity is that entity
 
 #### Scenario: The select entity is optional in the card
@@ -325,7 +331,7 @@ thresholds, including the Celsius and Fahrenheit variants of the hysteresis.
 
 - **WHEN** the card loads the configuration
 - **THEN** the fan-mode select entity is served as an entity field restricted to
-  the `select` domain
+  the domains that can supply a fan-mode list, `select` and `input_select`
 - **AND** the card does not have to know that restriction
 
 ### Requirement: Configuration access requires administrator rights

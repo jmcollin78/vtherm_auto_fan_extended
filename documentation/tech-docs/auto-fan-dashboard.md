@@ -25,7 +25,7 @@ L'intégration expose trois choses au tableau de bord :
 | --- | --- | --- |
 | Section d'attribut `auto_fan` | Ce que l'auto-fan a décidé, publié sur le thermostat | Python → tableau de bord |
 | Widget `auto_fan.widget.overview` | Vue en lecture seule de cette section | Aucune écriture |
-| Carte `auto_fan.config.auto_fan` | Édition des seuils, du mode de repos, de l'activation, de l'entité `select` des modes et des exclusions | Tableau de bord → Python, via WebSocket |
+| Carte `auto_fan.config.auto_fan` | Édition des seuils, du mode de repos, de l'activation, de l'entité source des modes (`select` ou `input_select`) et des exclusions | Tableau de bord → Python, via WebSocket |
 
 Le bundle JavaScript est **livré compilé** avec l'intégration, dans
 `custom_components/vtherm_auto_fan_extended/www/vtherm-auto-fan-extended.js`.
@@ -251,10 +251,10 @@ signifie « inactif » et est une valeur parfaitement valide.
 
 `fan_mode_source` et `fan_mode_destination` désignent les deux bouts du même
 flux : l'entité d'où la liste est lue et celle où le mode choisi part. Ils
-nomment donc **la même entité** aujourd'hui — le `select` déclaré quand il est
-utilisable, le climate sous-jacent sinon — mais ils sont publiés séparément pour
-qu'un futur découplage reste un changement local. Leur seule différence
-observable est leur valeur avant la première résolution : `fan_mode_source` vaut
+nomment donc **la même entité** aujourd'hui — l'entité `select` ou `input_select`
+déclarée quand elle est utilisable, le climate sous-jacent sinon — mais ils sont
+publiés séparément pour qu'un futur découplage reste un changement local. Leur
+seule différence observable est leur valeur avant la première résolution : `fan_mode_source` vaut
 `None` (rien n'a encore été lu) tandis que `fan_mode_destination` vaut déjà
 l'`entity_id` du thermostat, la cible d'écriture par défaut. Un
 `fan_mode_source` à `None` veut donc dire « pas encore évalué », jamais « aucune
@@ -510,9 +510,9 @@ Aucun des quatre n'a besoin d'être déclaré dans `ui/src/keys.ts` : ni dans
 général avec le rang `0`. Le groupe général ne rassemble donc pas des valeurs par
 leur nature mais par ce qu'elles **sont** : la configuration stockée par
 l'intégration, dans l'entrée, par opposition aux entités qui pilotent le
-thermostat. Il contient une référence d'entité — le `select` — et trois réglages,
-sans que la carte ait à distinguer les deux : elle les dessine dans l'ordre
-servi, avec les seuils entre les deux autres groupes.
+thermostat. Il contient une référence d'entité — celle des modes — et trois
+réglages, sans que la carte ait à distinguer les deux : elle les dessine dans
+l'ordre servi, avec les seuils entre les deux autres groupes.
 
 L'ordre **à l'intérieur** de ce groupe vient du seul ordre servi, puisque les
 quatre clés portent le même rang `0` : `Array.prototype.sort` étant stable
@@ -547,11 +547,11 @@ deux entités qui disent si la fonction tourne, les seuils règlent chaque
 options de configuration, mais des entités. Ils ouvrent la carte, puisque rien
 de ce qui suit n'a d'effet tant que l'interrupteur est éteint.
 
-L'entité `select` est l'exception qui confirme la règle : c'est bien une entité,
-mais elle ne pilote rien. Elle dit seulement **d'où** vient la liste des modes,
-ce que l'intégration stocke dans l'entrée comme les trois scalaires. Sa place est
-donc dans « Settings », et son libellé dit ce qu'elle est — « Entité select des
-modes de ventilation » — et non ce qu'elle fait.
+L'entité source des modes est l'exception qui confirme la règle : c'est bien
+une entité, mais elle ne pilote rien. Elle dit seulement **d'où** vient la liste
+des modes, ce que l'intégration stocke dans l'entrée comme les trois scalaires.
+Sa place est donc dans « Settings », et son libellé dit ce qu'elle est —
+« Entité source des modes de ventilation » — et non ce qu'elle fait.
 
 L'ordre **ne suit pas** celui du transport. L'intégration écrit `rest_mode`
 avant `enabled`, mais la carte dessine l'interrupteur en premier : c'est le
@@ -565,22 +565,23 @@ champ à pas de 1. C'est le cas du délai minimum, dont le pas vaut `1` : sa
 valeur est donc toujours un entier. L'hystérésis a un pas de `0.1` et garde sa
 décimale.
 
-### 5.5 Le champ d'entité `select`
+### 5.5 Le champ d'entité source des modes
 
 Le réglage `fan_mode_select_entity` est le seul champ de la carte qui ne soit ni
 un nombre, ni un booléen, ni une liste de textes : c'est un **sélecteur
-d'entité**. Python le sert avec son `kind` et le domaine autorisé :
+d'entité**. Python le sert avec son `kind` et les domaines autorisés :
 
 ```python
-{"key": "fan_mode_select_entity", "kind": "entity", "domains": ["select"]}
+{"key": "fan_mode_select_entity", "kind": "entity",
+ "domains": ["select", "input_select"]}
 ```
 
-La carte ne code pas ce domaine. Elle reçoit `domains` et le transmet au
+La carte ne code pas ces domaines. Elle reçoit `domains` et le transmet au
 sélecteur, si bien qu'un seul endroit — `_select_entity_field` dans
 `websocket_api.py` — décide de ce que le formulaire natif et la carte
-acceptent. Le champ est donc restreint aux entités `select` des deux côtés à la
-fois, sans duplication : la carte ne peut pas proposer un `climate`, et la valeur
-enregistrée ne peut pas en être un non plus.
+acceptent. Le champ est donc restreint aux entités `select` et `input_select`
+des deux côtés à la fois, sans duplication : la carte ne peut pas proposer un
+`climate`, et la valeur enregistrée ne peut pas en être un non plus.
 
 `domains` est facultatif dans le contrat de la carte : un champ `entity` servi
 sans domaine donne un sélecteur qui accepte **toute** entité. C'est le
@@ -589,19 +590,19 @@ libre n'aura pas à changer la carte.
 
 Le champ est **facultatif**. Vidé, il est envoyé en `null` : la carte traduit
 `undefined` en `null` pour que la clé reste dans le lot, puis `apply_values`
-retire la clé de l'entrée au lieu d'y stocker `null`. Une entrée sans `select`
-est donc indiscernable d'une entrée dont le `select` vient d'être retiré, et
-c'est ce qui remet l'auto-fan sur la liste de modes du `climate`.
+retire la clé de l'entrée au lieu d'y stocker `null`. Une entrée sans entité
+source est donc indiscernable d'une entrée dont l'entité source vient d'être
+retirée, et c'est ce qui remet l'auto-fan sur la liste de modes du `climate`.
 
 Le marqueur `required` du sélecteur est lié explicitement à `false` dans
 `_renderField`, et pas laissé à son défaut. `ha-selector` déclare `required =
 true`, et chaque `ha-selector-<type>` reprend ce défaut : un champ non lié
 s'affiche donc avec une astérisque, et le sélecteur d'entité masque en plus sa
-croix d'effacement tant qu'il est marqué obligatoire. Sans cette liaison, un
-`select` déjà enregistré n'aurait plus aucun moyen d'être retiré de la carte, ce
-qui contredirait le caractère facultatif du champ. Aucun champ de cette carte
-n'est obligatoire : une valeur refusée est signalée par l'enregistrement, pas
-par le contrôle.
+croix d'effacement tant qu'il est marqué obligatoire. Sans cette liaison, une
+entité source déjà enregistrée n'aurait plus aucun moyen d'être retirée de la
+carte, ce qui contredirait le caractère facultatif du champ. Aucun champ de
+cette carte n'est obligatoire : une valeur refusée est signalée par
+l'enregistrement, pas par le contrôle.
 
 Comme le SDK de test laisse `required` à `false`, un test qui se contente de
 lire la propriété passerait même sans la liaison. Le test de la carte définit
@@ -611,9 +612,10 @@ défaut devient ainsi observable, et retirer la liaison fait tomber les deux
 tests.
 
 Il n'y a **aucune** validation d'existence côté carte : ni liste d'options à
-vérifier, ni entité à retrouver. Un `select` créé après coup, ou momentanément
-indisponible, reste une valeur acceptable — l'intégration retombe alors sur le
-`climate`, et la carte n'a pas à en savoir davantage.
+vérifier, ni entité à retrouver. Une entité `select` ou `input_select` créée
+après coup, ou momentanément indisponible, reste une valeur acceptable —
+l'intégration retombe alors sur le `climate`, et la carte n'a pas à en savoir
+davantage.
 
 ### 5.6 Les textes
 
@@ -625,7 +627,7 @@ inconnu. Aucun texte n'est donc à traduire côté tableau de bord.
 Les trois nouveaux champs n'ont demandé **aucun** texte dans la carte : leur
 libellé vient de `translateOr(\`config.field.${field.key}\`, ...)`, donc des clés
 `config.field.fan_mode_select_entity`, `config.field.hysteresis` et
-`config.field.min_delay` ajoutées au catalogue, en anglais (« Fan-mode select
+`config.field.min_delay` ajoutées au catalogue, en anglais (« Fan-mode source
 entity ») et en français. Un champ ajouté plus tard suit le même chemin sans
 toucher à `config-card.ts`.
 
@@ -659,10 +661,10 @@ Deux réglages vivent dans les données de l'entrée et non sur une entité :
 `exclusion_patterns` et `fan_mode_select_entity`. Les motifs décident **quels
 seuils existent** : un `fan_mode` exclu n'a pas d'entité `number`. Modifier les
 motifs change donc la liste des entités, ce qui ne peut pas se faire à chaud par
-une simple écriture d'attribut. Le `select` n'a pas cet effet, mais il change ce
-que l'auto-fan lit à chaque cycle : il passe par le même chemin parce qu'il est
-stocké au même endroit, et parce qu'une écriture d'entrée est de toute façon
-suivie d'un rechargement.
+une simple écriture d'attribut. L'entité source des modes n'a pas cet effet,
+mais elle change ce que l'auto-fan lit à chaque cycle : elle passe par le même
+chemin parce qu'elle est stockée au même endroit, et parce qu'une écriture
+d'entrée est de toute façon suivie d'un rechargement.
 
 Déroulé exact, dans `config_store.apply_values` :
 
@@ -701,11 +703,11 @@ Conséquences visibles pour l'utilisateur :
 - si aucun des deux réglages n'a changé, **aucun** rechargement n'a lieu :
   `_merged_entry_data` rend `None`, et le manager est alors rafraîchi une seule
   fois pour tout le lot, pas une fois par champ. C'est vrai en particulier d'un
-  enregistrement qui renvoie le `select` déjà stocké, ou qui le renvoie vide
-  alors qu'aucun n'était déclaré ;
-- retirer le `select` **supprime la clé** au lieu d'y écrire `null`. Le transport
-  envoie `null` pour dire « retire-le » ; l'entrée, elle, ne doit pas garder la
-  trace d'un `select` qui n'existe plus.
+  enregistrement qui renvoie l'entité source déjà stockée, ou qui la renvoie
+  vide alors qu'aucune n'était déclarée ;
+- retirer l'entité source **supprime la clé** au lieu d'y écrire `null`. Le
+  transport envoie `null` pour dire « retire-le » ; l'entrée, elle, ne doit pas
+  garder la trace d'une entité source qui n'existe plus.
 
 ### 7.1 Refus d'un seuil rendu orphelin par le lot
 

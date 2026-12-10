@@ -477,6 +477,7 @@ def test_hysteresis_never_delays_a_rise(two_speed_thresholds) -> None:
 # resolve_fan_mode_source
 # ---------------------------------------------------------------------------
 SELECT = "select.airflow"
+INPUT_SELECT = "input_select.airflow"
 CLIMATE = "climate.living_room"
 CLIMATE_MODES = ["off", "low", "high"]
 
@@ -511,13 +512,38 @@ def test_source_falls_back_when_no_select_is_declared() -> None:
     )
 
 
-def test_source_prefers_a_usable_select() -> None:
-    """A declared, usable and non-empty select supplies modes and destination."""
+@pytest.mark.parametrize(
+    "declared", [SELECT, INPUT_SELECT], ids=["select", "input_select"]
+)
+def test_source_prefers_a_usable_select(declared: str) -> None:
+    """A declared, usable and non-empty source supplies modes and destination.
+
+    ``select`` and ``input_select`` expose the read model the resolution needs
+    — the current option in ``state`` and the list in ``options`` — so the
+    resolution must not depend on which of the two was declared.
+    """
     resolved = resolve_fan_mode_source(
-        SELECT, "quiet", ["quiet", "turbo"], CLIMATE, CLIMATE_MODES
+        declared, "quiet", ["quiet", "turbo"], CLIMATE, CLIMATE_MODES
     )
     assert resolved == FanModeSource(
-        options=("quiet", "turbo"), source=SELECT, destination=SELECT
+        options=("quiet", "turbo"), source=declared, destination=declared
+    )
+
+
+@pytest.mark.parametrize(
+    "declared_state, declared_options",
+    [("unavailable", ["quiet", "turbo"]), ("quiet", None)],
+    ids=["unavailable", "no-options"],
+)
+def test_an_unusable_input_select_falls_back_to_the_climate(
+    declared_state, declared_options
+) -> None:
+    """An unusable input_select is skipped exactly like an unusable select."""
+    resolved = resolve_fan_mode_source(
+        INPUT_SELECT, declared_state, declared_options, CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=tuple(CLIMATE_MODES), source=CLIMATE, destination=CLIMATE
     )
 
 

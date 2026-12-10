@@ -1146,6 +1146,7 @@ async def test_a_non_zero_delay_does_change_that_sequence() -> None:
 # ---------------------------------------------------------------------------
 
 SELECT_ENTITY = "select.fake_fan_modes"
+INPUT_SELECT_ENTITY = "input_select.fake_fan_modes"
 CLIMATE_ENTITY = "climate.underlying"
 
 
@@ -1240,11 +1241,21 @@ def test_fan_mode_select_entity_supplies_the_list_without_climate_modes() -> Non
     assert manager.is_configured is True
 
 
-async def test_evaluate_writes_to_the_declared_select() -> None:
-    """The selected mode is applied with ``select.select_option``."""
+@pytest.mark.parametrize(
+    ("entity_id", "domain"),
+    [
+        (SELECT_ENTITY, "select"),
+        (INPUT_SELECT_ENTITY, "input_select"),
+    ],
+    ids=["select", "input_select"],
+)
+async def test_evaluate_writes_to_the_declared_select(
+    entity_id: str, domain: str
+) -> None:
+    """The selected mode is applied with ``select_option`` on its own domain."""
     manager, runtime = _setup([], ON_OFF_THRESHOLDS, "off",
                               target=23.0, current=20.0)
-    _declare_select(runtime, state="low")
+    _declare_select(runtime, entity_id=entity_id, state="low")
     manager.ensure_entities()
 
     changed = await manager._evaluate()  # noqa: SLF001
@@ -1253,9 +1264,9 @@ async def test_evaluate_writes_to_the_declared_select() -> None:
     assert runtime.sent_fan_modes == []
     assert runtime.hass.services.calls == [
         (
-            "select",
+            domain,
             "select_option",
-            {"entity_id": SELECT_ENTITY, "option": "on_high"},
+            {"entity_id": entity_id, "option": "on_high"},
         )
     ]
 

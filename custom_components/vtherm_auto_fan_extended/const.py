@@ -178,8 +178,16 @@ DATA_ENTITIES = "entities"
 #: Domain of the dashboard that hosts the UI plugin.
 DASHBOARD_DOMAIN = "vtherm_dashboard"
 
-#: Domain of the ``select`` entities the plugin can read its fan modes from.
+#: Domain of the ``select`` entities that can be a fan-mode source.
 SELECT_DOMAIN = "select"
+
+#: Domain of the ``input_select`` entities that can be a fan-mode source.
+INPUT_SELECT_DOMAIN = "input_select"
+
+#: Domains accepted as a fan-mode source entity, most specific first. Both expose
+#: the current option as the state and the list in ``options``, and both offer a
+#: ``select_option`` service taking ``option``.
+FAN_MODE_SOURCE_DOMAINS = (SELECT_DOMAIN, INPUT_SELECT_DOMAIN)
 
 #: Domain of the climate entities the plugin drives by fan mode.
 CLIMATE_DOMAIN = "climate"

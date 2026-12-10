@@ -17,7 +17,7 @@ from .const import (
     CONF_TARGET_VTHERM,
     DEFAULT_EXCLUSION_PATTERNS,
     DOMAIN,
-    SELECT_DOMAIN,
+    FAN_MODE_SOURCE_DOMAINS,
 )
 
 
@@ -34,7 +34,7 @@ def _patterns_selector(options: list[str]) -> selector.SelectSelector:
 
 
 def _select_field(current: str | None) -> vol.Marker:
-    """Declare the optional fan-mode select field, prefilled when known."""
+    """Declare the optional fan-mode source field, prefilled when known."""
     if current is None:
         return vol.Optional(CONF_FAN_MODE_SELECT_ENTITY)
     return vol.Optional(
@@ -44,13 +44,15 @@ def _select_field(current: str | None) -> vol.Marker:
 
 
 def _select_selector() -> selector.EntitySelector:
-    """Build the entity selector for the optional fan-mode select.
+    """Build the entity selector for the optional fan-mode source entity.
 
     The domain restriction is the form's half of the rule the card enforces
     through the shared validation: a climate or a sensor is not a fan-mode list.
+    Both accepted domains expose the list in ``options`` and a ``select_option``
+    service taking ``option``, so the rest of the code is domain-agnostic.
     """
     return selector.EntitySelector(
-        selector.EntitySelectorConfig(domain=SELECT_DOMAIN)
+        selector.EntitySelectorConfig(domain=list(FAN_MODE_SOURCE_DOMAINS))
     )
 
 

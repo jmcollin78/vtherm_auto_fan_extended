@@ -6,9 +6,9 @@ temperature gap above which that mode becomes a candidate; a ``select`` entity
 holds the rest mode applied when the gap is below every active threshold; a
 ``switch`` entity enables or disables the whole feature. The manager reads
 those entities and, at each cycle, applies the selected ``fan_mode`` to the
-entity that supplies the list: the underlying climate, or the ``select``
-entity declared in the config entry when the climate exposes no ``fan_mode``
-of its own.
+entity that supplies the list: the underlying climate, or the ``select`` or
+``input_select`` entity declared in the config entry when the climate exposes
+no ``fan_mode`` of its own.
 """
 
 from __future__ import annotations
@@ -44,7 +44,6 @@ from .const import (
     PLATFORM_SELECT,
     PLATFORM_SENSOR,
     PLATFORM_SWITCH,
-    SELECT_DOMAIN,
 )
 from .registry import add_entities_registry, entity_bucket, managers
 from .selection import (
@@ -627,9 +626,14 @@ class AutoFanFeatureManager:
             # supplied one.
             return False
         if destination == self._fan_mode_select_entity():
+            # The declared source is the destination, so its own domain is the
+            # one to call: `select` and `input_select` expose the same service
+            # and the same `option` field, and calling `select` on an
+            # `input_select` id would raise a service-not-found the mode would
+            # never recover from.
             try:
                 await self._hass.services.async_call(
-                    SELECT_DOMAIN,
+                    destination.split(".", 1)[0],
                     SERVICE_SELECT_OPTION,
                     {"entity_id": destination, ATTR_OPTION: selected},
                     blocking=True,

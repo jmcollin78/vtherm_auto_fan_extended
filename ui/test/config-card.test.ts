@@ -55,6 +55,16 @@ const THRESHOLD_MAX = 10;
 const UNIT = "°C";
 
 /**
+ * The domains the fan-mode source picker accepts, as `const.FAN_MODE_SOURCE_DOMAINS`
+ * serves them.
+ *
+ * Both are carried, so a card that narrowed the list to one — or dropped it and
+ * so opened the picker to every entity of the house — draws something else
+ * here.
+ */
+const FAN_MODE_SOURCE_DOMAINS = ["select", "input_select"] as const;
+
+/**
  * The bounds of the two settings, served in Fahrenheit on purpose.
  *
  * They differ from every threshold bound above on both the maximum and the
@@ -129,7 +139,7 @@ function fieldsOf(server: Server): FieldPayload[] {
     fields.push({
         key: FIELD_FAN_MODE_SELECT_ENTITY,
         kind: KIND_ENTITY,
-        domains: ["select"],
+        domains: [...FAN_MODE_SOURCE_DOMAINS],
     });
     fields.push({ key: FIELD_EXCLUSION_PATTERNS, kind: "text_list" });
     fields.push({ key: FIELD_HYSTERESIS, kind: "number", ...HYSTERESIS_BOUNDS });
@@ -622,9 +632,9 @@ describe("the label of the new field", () => {
         // `labelOf` derives `config.field.<key>` and answers the card title when
         // the catalog has no such entry, so a missing key draws a second
         // "Auto fan" above the picker rather than an error.
-        const control = selectorOf(card, "Fan-mode select entity");
+        const control = selectorOf(card, "Fan-mode source entity");
         expect(control.label).not.toBe("Auto fan");
-        expect(headingOfField(card, "Fan-mode select entity")).toBe("Settings");
+        expect(headingOfField(card, "Fan-mode source entity")).toBe("Settings");
     });
 
     it("has the same label in French", async () => {
@@ -633,9 +643,9 @@ describe("the label of the new field", () => {
         // which `assertCompleteTranslations` above already refuses. This pins
         // the wording the card actually draws in both languages.
         const key = "config.field.fan_mode_select_entity";
-        expect(translations.t(key)).toBe("Fan-mode select entity");
+        expect(translations.t(key)).toBe("Fan-mode source entity");
         expect(translations.resolve("fr", key)).toBe(
-            "Entité select des modes de ventilation",
+            "Entité source des modes de ventilation",
         );
     });
 });
@@ -647,7 +657,7 @@ describe("the select entity of the fan modes", () => {
         installServer(hass, server);
         const card = await renderCard(hass);
 
-        const picker = selectorOf(card, "Fan-mode select entity");
+        const picker = selectorOf(card, "Fan-mode source entity");
         expect(picker.value).toBe("select.fan_modes");
 
         // Emptying the picker is a value the integration must answer. `coerce`
@@ -662,7 +672,7 @@ describe("the select entity of the fan modes", () => {
         expect(server.writes).toBe(1);
         expect(server.values[FIELD_FAN_MODE_SELECT_ENTITY]).toBeNull();
         expect(textOf(card)).toContain("The configuration was saved.");
-        expect(selectorOf(card, "Fan-mode select entity").value).toBeNull();
+        expect(selectorOf(card, "Fan-mode source entity").value).toBeNull();
     });
 
     it("sends the picker only when it differs from the loaded value", async () => {
@@ -672,7 +682,7 @@ describe("the select entity of the fan modes", () => {
         const card = await renderCard(hass);
 
         // A control that reports the value it already holds is not a change.
-        selectorOf(card, "Fan-mode select entity").change("select.fan_modes");
+        selectorOf(card, "Fan-mode source entity").change("select.fan_modes");
         await settle(card);
         expect(buttonOf(card, "Save").disabled).toBe(true);
 
@@ -682,6 +692,21 @@ describe("the select entity of the fan modes", () => {
         await settle(card);
 
         expect(server.batches).toEqual([{ [`${THRESHOLD_PREFIX}on_low`]: 0.8 }]);
+    });
+
+    it("hands both fan-mode source domains to the picker", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The card never chooses the filter: it forwards what the integration
+        // served. A list narrowed to `select` here would hide every
+        // `input_select` of the house from the picker; an absent one would open
+        // it to every entity.
+        const picker = selectorOf(card, "Fan-mode source entity");
+        expect(picker.selector).toEqual({
+            entity: { filter: [{ domain: [...FAN_MODE_SOURCE_DOMAINS] }] },
+        });
     });
 
     it("draws the picker above the exclusions, with no rank of its own", async () => {
@@ -701,7 +726,7 @@ describe("the select entity of the fan modes", () => {
         );
 
         const drawn = controlsOf(card).map((control) => control.label);
-        expect(drawn.indexOf("Fan-mode select entity")).toBeLessThan(
+        expect(drawn.indexOf("Fan-mode source entity")).toBeLessThan(
             drawn.indexOf("Exclusion patterns"),
         );
     });
@@ -712,7 +737,7 @@ describe("the select entity of the fan modes", () => {
         const card = await renderCard(hass);
 
         const labels: Record<string, string> = {
-            [FIELD_FAN_MODE_SELECT_ENTITY]: "Fan-mode select entity",
+            [FIELD_FAN_MODE_SELECT_ENTITY]: "Fan-mode source entity",
             [FIELD_EXCLUSION_PATTERNS]: "Exclusion patterns",
             [FIELD_HYSTERESIS]: "Hysteresis",
             [FIELD_MIN_DELAY]: "Minimum delay between changes (minutes)",
@@ -782,7 +807,7 @@ describe("the required marker", () => {
         // Home Assistant's picker hides its clear button while the field is
         // required, which would leave a stored select entity with no way out of
         // the card. A falsy `required` is what puts the button back.
-        const picker = selectorOf(card, "Fan-mode select entity");
+        const picker = selectorOf(card, "Fan-mode source entity");
         expect(picker.value).toBe("select.fan_modes");
         expect(picker.required).toBe(false);
 

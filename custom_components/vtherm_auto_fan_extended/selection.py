@@ -49,11 +49,11 @@ def resolve_fan_mode_source(
 ) -> FanModeSource:
     """Resolve which entity supplies the fan modes of this cycle.
 
-    A declared ``select`` entity wins only when it is usable: its state is
-    known and its option list is not empty. Otherwise the underlying climate
-    supplies the list. The destination always names the winning entity, even
-    when that entity offers no mode at all, so a caller can tell "no list"
-    apart from "nothing configured".
+    A declared ``select`` or ``input_select`` entity wins only when it is
+    usable: its state is known and its option list is not empty. Otherwise the
+    underlying climate supplies the list. The destination always names the
+    winning entity, even when that entity offers no mode at all, so a caller
+    can tell "no list" apart from "nothing configured".
     """
     options = tuple(select_options or ())
     if (

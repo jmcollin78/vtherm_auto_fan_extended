@@ -7,22 +7,22 @@
                 "data": {
                     "target_vtherm_unique_id": "Entité VTherm cible",
                     "exclusion_patterns": "Modes de ventilation exclus (regex)",
-                    "fan_mode_select_entity": "Entité select des modes de ventilation (facultatif)"
+                    "fan_mode_select_entity": "Entité source des modes de ventilation (facultatif)"
                 },
                 "data_description": {
                     "exclusion_patterns": "Les modes de ventilation correspondant à l'un de ces motifs n'ont pas de seuil. Un nom fixe correspond exactement (ex. off) ; utilisez des jokers pour une correspondance partielle (ex. .*auto.*).",
-                    "fan_mode_select_entity": "Entité dont les options remplacent la liste des modes de ventilation du climate sous-jacent. Laissez vide pour utiliser les modes du climate lui-même."
+                    "fan_mode_select_entity": "Entité dont les options remplacent la liste des modes de ventilation du climate sous-jacent. Accepte une entité select ou input_select. Laissez vide pour utiliser les modes du climate lui-même."
                 }
             },
             "reconfigure": {
                 "title": "Auto Fan — modes de ventilation exclus",
                 "data": {
                     "exclusion_patterns": "Modes de ventilation exclus (regex)",
-                    "fan_mode_select_entity": "Entité select des modes de ventilation (facultatif)"
+                    "fan_mode_select_entity": "Entité source des modes de ventilation (facultatif)"
                 },
                 "data_description": {
                     "exclusion_patterns": "Les modes de ventilation correspondant à l'un de ces motifs n'ont pas de seuil. Un nom fixe correspond exactement (ex. off) ; utilisez des jokers pour une correspondance partielle (ex. .*auto.*).",
-                    "fan_mode_select_entity": "Entité dont les options remplacent la liste des modes de ventilation du climate sous-jacent. Laissez vide pour utiliser les modes du climate lui-même."
+                    "fan_mode_select_entity": "Entité dont les options remplacent la liste des modes de ventilation du climate sous-jacent. Accepte une entité select ou input_select. Laissez vide pour utiliser les modes du climate lui-même."
                 }
             }
         },

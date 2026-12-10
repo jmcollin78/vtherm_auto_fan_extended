@@ -45,6 +45,7 @@ from .config_store import (
 )
 from .const import (
     DATA_WEBSOCKET_REGISTERED,
+    FAN_MODE_SOURCE_DOMAINS,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
     FIELD_FAN_MODE_SELECT_ENTITY,
@@ -64,7 +65,6 @@ from .const import (
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
     MIN_DELAY_STEP,
-    SELECT_DOMAIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     THRESHOLD_STEP,
@@ -121,15 +121,15 @@ def _min_delay_field() -> dict[str, Any]:
 
 
 def _select_entity_field() -> dict[str, Any]:
-    """Describe the optional fan-mode select entity field.
+    """Describe the optional fan-mode source entity field.
 
     The domain filter is served rather than baked into the card so the picker
-    and the native form restrict to the same domain from one source.
+    and the native form restrict to the same domains from one source.
     """
     return {
         "key": FIELD_FAN_MODE_SELECT_ENTITY,
         "kind": KIND_ENTITY,
-        "domains": [SELECT_DOMAIN],
+        "domains": list(FAN_MODE_SOURCE_DOMAINS),
     }
 
 

@@ -41,12 +41,12 @@ from .const import (
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     FIELD_THRESHOLD_PREFIX,
+    FAN_MODE_SOURCE_DOMAINS,
     HYSTERESIS_MAX_CELSIUS,
     HYSTERESIS_MAX_FAHRENHEIT,
     HYSTERESIS_MIN,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
-    SELECT_DOMAIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -320,17 +320,20 @@ def _check_min_delay(value: Any) -> str | None:
 
 
 def _check_select_entity(value: Any) -> str | None:
-    """Return the error code for a fan-mode select entity, or ``None``.
+    """Return the error code for a fan-mode source entity, or ``None``.
 
     The setting is optional, so ``None`` clears it and is valid. Anything else
-    must name a ``select`` entity: the value is an entity id the manager will
-    read its options from, and a ``climate.*`` id would be read as a select that
-    never exists. The domain is checked by string prefix because the entity is
-    not required to exist yet when the setting is saved.
+    must name an entity of a fan-mode source domain: the value is an entity id
+    the manager will read its options from, and a ``climate.*`` id would be read
+    as a source that never exists. The domain is checked by string split because
+    the entity is not required to exist yet when the setting is saved.
     """
     if value is None:
         return None
-    if isinstance(value, str) and value.startswith(f"{SELECT_DOMAIN}."):
+    if not isinstance(value, str):
+        return ERR_INVALID_TYPE
+    domain, _, object_id = value.partition(".")
+    if object_id and domain in FAN_MODE_SOURCE_DOMAINS:
         return None
     return ERR_INVALID_TYPE
 

@@ -716,6 +716,32 @@ def test_a_declared_select_is_accepted(hass):
     assert errors == {}
 
 
+def test_an_input_select_is_accepted(hass):
+    """An input_select carries its options exactly as a select does."""
+    _setup(hass)
+
+    errors = validate_values(
+        {FIELD_FAN_MODE_SELECT_ENTITY: "input_select.modes"},
+        _effective(hass),
+    )
+
+    assert errors == {}
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["sensor.modes", "select", "select.", "input_select."],
+    ids=["other-domain", "no-domain", "empty-select", "empty-input-select"],
+)
+def test_a_domain_that_cannot_source_the_fan_modes_is_refused(hass, value):
+    """Only the fan-mode source domains name something the manager can read."""
+    _setup(hass)
+
+    errors = validate_values({FIELD_FAN_MODE_SELECT_ENTITY: value}, _effective(hass))
+
+    assert errors == {FIELD_FAN_MODE_SELECT_ENTITY: ERR_INVALID_TYPE}
+
+
 def test_clearing_the_select_is_accepted(hass):
     """The setting is optional, so ``None`` must be a valid batch."""
     _setup(hass, select_entity=DECLARED_SELECT)
@@ -724,7 +750,7 @@ def test_clearing_the_select_is_accepted(hass):
 
 
 def test_a_climate_is_refused_as_the_select(hass):
-    """The setting names a select; a climate would be read as a missing select."""
+    """The setting names a fan-mode source; a climate cannot be one."""
     _setup(hass)
 
     errors = validate_values(
@@ -737,7 +763,7 @@ def test_a_climate_is_refused_as_the_select(hass):
 
 @pytest.mark.parametrize("value", [5, True, ["select.a"], ""])
 def test_a_non_select_value_is_refused(hass, value):
-    """Anything that is not a populated ``select.*`` id is refused."""
+    """Anything that is not a populated source entity id is refused."""
     _setup(hass)
 
     errors = validate_values({FIELD_FAN_MODE_SELECT_ENTITY: value}, _effective(hass))
@@ -903,14 +929,32 @@ def test_the_reconfigure_form_prefills_nothing_without_a_select():
 
 
 @pytest.mark.parametrize(
-    "schema",
-    [_user_schema(), _reconfigure_schema([], None)],
+    ("schema", "base"),
+    [
+        (_user_schema(), {CONF_TARGET_VTHERM: "climate.vt_living"}),
+        (_reconfigure_schema([], None), {}),
+    ],
     ids=["user", "reconfigure"],
 )
-def test_the_form_refuses_a_climate_as_the_select(schema):
-    """The form's half of the shared rule: only a select is a select."""
+def test_the_form_refuses_a_climate_as_the_select(schema, base):
+    """The form's half of the shared rule: only a fan-mode source is a source."""
     with pytest.raises(Invalid):
-        schema({CONF_FAN_MODE_SELECT_ENTITY: "climate.underlying"})
+        schema({**base, CONF_FAN_MODE_SELECT_ENTITY: "climate.underlying"})
+
+
+@pytest.mark.parametrize(
+    ("schema", "base"),
+    [
+        (_user_schema(), {CONF_TARGET_VTHERM: "climate.vt_living"}),
+        (_reconfigure_schema([], None), {}),
+    ],
+    ids=["user", "reconfigure"],
+)
+def test_the_form_accepts_an_input_select(schema, base):
+    """An input_select holds its list the same way a select does."""
+    data = {**base, CONF_FAN_MODE_SELECT_ENTITY: "input_select.airflow"}
+
+    assert schema(data)[CONF_FAN_MODE_SELECT_ENTITY] == "input_select.airflow"
 
 
 async def test_creating_without_a_select_stores_no_key(hass):

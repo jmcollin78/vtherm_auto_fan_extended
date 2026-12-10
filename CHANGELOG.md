@@ -16,9 +16,9 @@ its section is dated and moved here from `[Unreleased]`.
 
 ### Added
 
-- **Optional fan-mode select entity.** A climate may keep its fan speeds in a
+- **Optional fan-mode source entity.** A climate may keep its fan speeds in a
   separate `select` entity instead of publishing `fan_modes`, which until now
-  locked the auto fan out of it. A new optional `Fan-mode select entity` setting
+  locked the auto fan out of it. A new optional `Fan-mode source entity` setting
   declares that entity, in the native config flow and in the dashboard
   configuration card, where it sits before the exclusion patterns. When it is
   declared and usable, its `options` **replace** the `fan_modes` of the
@@ -33,8 +33,9 @@ its section is dated and moved here from `[Unreleased]`.
   says which entity supplied the modes, so a deliberate fallback is
   distinguishable from a configuration that never declared a select.
 - **The command follows the list.** The selected mode is written to the entity
-  that supplied it — `select.select_option` on the declared select, or the
-  climate's own fan-mode command when the modes came from the climate. No
+  that supplied it — the `select_option` service of the declared entity's own
+  domain, or the climate's own fan-mode command when the modes came from the
+  climate. No
   fan-mode command is sent to a climate that exposes none, and a select write
   that fails is logged without being recorded as sent or claimed in the event
   log.
@@ -49,6 +50,16 @@ its section is dated and moved here from `[Unreleased]`.
 
 ### Changed
 
+- **The fan-mode source entity may be a `select` or an `input_select`.** Home
+  Assistant's `input_select` publishes the same read model as a `select` — the
+  current option as the state, the list in `options` — and offers a
+  `select_option` service of the same shape, so it is accepted everywhere the
+  setting is entered: the native config flow and the card's picker now offer
+  both domains. The write path derives the service domain from the declared
+  entity instead of hard-coding `select.select_option`, which also fixes a
+  latent bug: an `input_select` stored in an entry was written to with
+  `select.select_option` and silently ignored. Entries that declare no entity,
+  or a `select`, behave exactly as before.
 - **A climate without `fan_modes` is no longer inert.** The auto fan reports
   itself as configured from the effective fan-mode list rather than from the
   climate's own, so a select that supplies the modes is enough, and its entities

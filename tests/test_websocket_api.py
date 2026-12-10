@@ -37,7 +37,7 @@ from custom_components.vtherm_auto_fan_extended.const import (
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
     MIN_DELAY_STEP,
-    SELECT_DOMAIN,
+    FAN_MODE_SOURCE_DOMAINS,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     DATA_WEBSOCKET_REGISTERED,
@@ -299,7 +299,7 @@ async def test_rest_mode_field_offers_the_fan_modes_present(hass, hass_ws_client
 
 
 async def test_select_entity_field_precedes_the_exclusions(hass, hass_ws_client):
-    """The select entity field is an entity picker restricted to one domain.
+    """The select entity field is an entity picker restricted to both sources.
 
     Its rank in the served list is what places it on the card: the general
     group sorts by rank and the tie with the exclusions keeps the served
@@ -315,7 +315,9 @@ async def test_select_entity_field_precedes_the_exclusions(hass, hass_ws_client)
     by_key = {field["key"]: field for field in fields}
 
     assert by_key[FIELD_FAN_MODE_SELECT_ENTITY]["kind"] == KIND_ENTITY
-    assert by_key[FIELD_FAN_MODE_SELECT_ENTITY]["domains"] == [SELECT_DOMAIN]
+    assert by_key[FIELD_FAN_MODE_SELECT_ENTITY]["domains"] == list(
+        FAN_MODE_SOURCE_DOMAINS
+    )
 
     keys = [field["key"] for field in fields]
     select_index = keys.index(FIELD_FAN_MODE_SELECT_ENTITY)
