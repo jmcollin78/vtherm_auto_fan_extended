@@ -166,9 +166,10 @@ export class AutoFanConfigCard extends AutoFanElement {
         .field {
             display: block;
             margin: 0 0 12px;
-        }
-        .field.wide {
-            grid-column: 1 / -1;
+            /* A grid item defaults to min-width: auto, which keeps it as wide
+               as its content: a control that is wide by nature would then
+               stretch the whole column instead of shrinking to it. */
+            min-width: 0;
         }
         .error {
             display: block;
@@ -461,7 +462,7 @@ export class AutoFanConfigCard extends AutoFanElement {
         const error = this._errors[field.key];
         const value = this._draft[field.key];
         return html`
-            <div class="field ${field.kind === "text_list" ? "wide" : ""}">
+            <div class="field">
                 <ha-selector
                     .hass=${this.hass}
                     .selector=${selectorFor(field)}

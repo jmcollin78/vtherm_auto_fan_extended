@@ -64,6 +64,12 @@ its section is dated and moved here from `[Unreleased]`.
   with no way out of the card. The flag is now bound to off explicitly, so the
   marker is gone and a stored entity can be cleared and saved away.
 
+- **The exclusion patterns no longer take the whole width of the card.** The
+  list of patterns was the one field drawn on a full row, so the settings group
+  spent a line per field where the grid holds three. It now sits in a column
+  like every other field, and the card caps each column at its content instead
+  of letting a wide control stretch it.
+
 **Backward compatibility.** An entry that declares no select behaves exactly as
 before: the underlying climate's `fan_modes` are the list, the climate receives
 the command, and the two new keys name the climate once the first cycle has run.

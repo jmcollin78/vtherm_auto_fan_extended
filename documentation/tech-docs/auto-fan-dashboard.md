@@ -463,6 +463,28 @@ lecture — avec son bouton **Retry** — et carte chargée. `ha-card` peut ne p
 être défini dans l'environnement : Lit rend alors ses enfants et seule la
 surface manque.
 
+Les champs se placent dans une grille qui s'adapte à la largeur reçue :
+
+| Élément | Déclaration |
+| --- | --- |
+| `.fields` | `display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); column-gap: 16px; align-items: start` |
+| `.field` | `display: block; margin: 0 0 12px; min-width: 0` |
+
+`auto-fill` crée autant de colonnes de 300 px au moins que la carte en contient :
+sous le plafond de 1240 px, cela fait **trois champs par ligne**, et une seule
+colonne sur un écran étroit, le `min(300px, 100%)` empêchant alors toute colonne
+de déborder. Le `min-width: 0` du champ est ce qui rend la grille maîtresse de la
+largeur : un élément de grille vaut par défaut `min-width: auto`, donc au moins
+la largeur intrinsèque de son contenu, et le contrôle d'un champ large
+étirerait sinon la colonne au lieu d'y tenir.
+
+Aucun champ ne réclame la ligne entière. Le modificateur `.field.wide`
+(`grid-column: 1 / -1`) a été retiré en 1.2.0 : il était appliqué au seul champ
+`text_list`, la liste des motifs d'exclusion, qui occupe désormais une colonne
+comme les autres et se place à trois par ligne. Le champ garde la largeur de sa
+colonne et non l'inverse : c'est la grille qui décide, le contrôle qui s'y
+adapte.
+
 ### 5.4 Les champs
 
 La carte ne code aucune borne : elle reçoit la description de chaque champ

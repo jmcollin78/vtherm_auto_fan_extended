@@ -734,6 +734,29 @@ describe("the select entity of the fan modes", () => {
     });
 });
 
+describe("the width of a field", () => {
+    it("keeps the exclusion patterns on one column, like every other field", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+        const card = await renderCard(hass);
+
+        // The fields sit in the columns of the card, three of them across:
+        // no field claims the full row.
+        const style = styleTextOf(card);
+        expect(style).toContain("repeat(auto-fill, minmax(min(300px, 100%), 1fr))");
+
+        const rows = Array.from(card.shadowRoot?.querySelectorAll(".field") ?? []);
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) {
+            expect(row.classList.contains("wide")).toBe(false);
+        }
+
+        // A column is narrower than the control's natural width, so the row has
+        // to be allowed to shrink below it instead of stretching the column.
+        expect(style).toContain("min-width: 0");
+    });
+});
+
 describe("the required marker", () => {
     it("draws no field as required, whatever the integration serves", async () => {
         const hass = createFakeHass();

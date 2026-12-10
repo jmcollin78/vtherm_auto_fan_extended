@@ -1200,7 +1200,7 @@ const B = class B extends C {
   _renderField(e) {
     const t = this._errors[e.key], n = this._draft[e.key];
     return p`
-            <div class="field ${e.kind === "text_list" ? "wide" : ""}">
+            <div class="field">
                 <ha-selector
                     .hass=${this.hass}
                     .selector=${Ts(e)}
@@ -1302,9 +1302,10 @@ B.properties = {
         .field {
             display: block;
             margin: 0 0 12px;
-        }
-        .field.wide {
-            grid-column: 1 / -1;
+            /* A grid item defaults to min-width: auto, which keeps it as wide
+               as its content: a control that is wide by nature would then
+               stretch the whole column instead of shrinking to it. */
+            min-width: 0;
         }
         .error {
             display: block;
