@@ -819,12 +819,18 @@ mais elle change ce que l'auto-fan lit à chaque cycle : elle passe par le même
 chemin parce qu'elle est stockée au même endroit, et parce qu'une écriture
 d'entrée est de toute façon suivie d'un rechargement.
 
-Déroulé exact, dans `config_store.apply_values` :
+Déroulé exact, dans `config_store.save_values` :
 
 1. les valeurs d'entités du lot sont écrites, dans l'ordre de la clé dans le
    lot reçu : un `threshold.<mode>` va sur l'entité `number` correspondante,
    `rest_mode` sur le `select`, `enabled` sur le `switch`. Une entité absente
-   n'est pas une erreur : le motif qui l'a retirée peut être dans le même lot ;
+   n'est pas une erreur de validation : le motif qui l'a retirée peut être dans
+   le même lot. Elle n'est pas non plus un succès — la clé est collectée dans
+   `SaveOutcome.not_applied`, et `ws_save_config` la renvoie avec le code
+   `not_applied` en même temps que `saved: false`. Rien n'est stocké nulle part
+   pour un champ sans entité : répondre `saved: true` ferait annoncer par la
+   carte un enregistrement qui revient à sa valeur précédente à la lecture
+   suivante ;
 2. si le lot touche `exclusion_patterns` ou `fan_mode_select_entity` **et** que
    la valeur diffère de celle stockée, l'entrée est mise à jour en **une seule**
    écriture, dont le contenu est calculé par `_merged_entry_data` :
@@ -844,14 +850,45 @@ Déroulé exact, dans `config_store.apply_values` :
    `hass.config_entries.async_reload(entry.entry_id)` ;
 4. le rechargement recrée les entités de seuil (les exclues disparaissent, les
    réintégrées apparaissent) et, comme `hass.state` vaut `CoreState.running`,
-   `async_setup_entry` recharge aussi les entrées VTherm `over_climate`
-   concernées via `_reload_auto_fan_vtherms`. L'auto-fan est donc réévalué
+   `async_setup_entry` recharge aussi l'entrée VTherm `over_climate` ciblée via
+   `_reload_auto_fan_vtherms(hass, entry)`. L'auto-fan est donc réévalué
    immédiatement.
+
+Le rechargement ne vise qu'**une** entrée VTherm : `_vtherm_entry_id` joint le
+`target_vtherm_unique_id` de l'entrée du plugin à son entrée VTherm en passant
+par le registre d'entités.
+
+```python
+entity_id = ent_reg.async_get_entity_id(Platform.CLIMATE, VT_DOMAIN, target_uid)
+entry_id = ent_reg.async_get(entity_id).config_entry_id
+```
+
+Cette jointure est la seule disponible. Un VTherm tire son `unique_id` de
+l'identifiant de sa propre entrée de configuration, mais l'entrée ne conserve
+pas le `unique_id` en retour : comparer `entry.unique_id` ou les données de
+l'entrée ne trouve rien, et le rechargement ne part pas — c'est précisément ce
+qui faisait qu'un enregistrement ne changeait rien. Si la cible n'a pas encore
+d'entité `climate` dans le registre, aucune entrée n'est rechargée : le
+prochain rechargement du plugin s'en chargera.
+
+Sans entrée source (retrait de la dernière entrée de configuration),
+`_reload_auto_fan_vtherms(hass)` recharge toutes les entrées VTherm de type
+`over_climate`. Ce chemin ne concerne que la disparition du plugin, pas un
+enregistrement.
+
+Un rechargement d'entrée détruit les plateformes et leurs entités, alors que le
+manager, lui, appartient au VTherm et survit. `async_unload_entry` appelle donc
+`manager.reset_entities()`, qui remet à zéro les drapeaux de création et vide le
+compartiment d'entités **sur place** (les plateformes y écrivent par référence),
+puis `discard_platforms(hass, target_uid)`, qui jette les callbacks
+`async_add_entities` des plateformes déchargées. Sans ce nettoyage, le cycle
+suivant croirait les entités toujours présentes, ne les recréerait pas, et le
+thermostat n'aurait plus aucun contrôle où écrire.
 
 Conséquences visibles pour l'utilisateur :
 
 - le thermostat est brièvement indisponible le temps du rechargement ;
-- `apply_values` **ne rafraîchit pas** le manager une seconde fois dans ce cas :
+- `save_values` **ne rafraîchit pas** le manager une seconde fois dans ce cas :
   le rechargement s'en charge, et un second rafraîchissement serait redondant ;
 - si aucun des deux réglages n'a changé, **aucun** rechargement n'a lieu :
   `_merged_entry_data` rend `None`, et le manager est alors rafraîchi une seule

@@ -191,6 +191,55 @@ def test_ensure_entities_is_idempotent() -> None:
     assert len(_settings(number_adder.entities)) == 2
 
 
+def test_reset_entities_lets_a_later_cycle_recreate_everything() -> None:
+    """After a reset the entities are created again, not skipped as existing.
+
+    The manager belongs to the VTherm and survives a reload of the plugin config
+    entry, while the reload destroys the entities. If the reset did not clear the
+    created flags, every later cycle would consider the entities present and the
+    VTherm would be left with no control at all.
+    """
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    number_adder, select_adder, switch_adder, sensor_adder = _register(
+        hass, runtime.unique_id
+    )
+
+    manager.ensure_entities()
+    assert len(_settings(number_adder.entities)) == 2
+
+    manager.reset_entities()
+    manager.ensure_entities()
+
+    assert len(switch_adder.entities) == 2
+    assert len(select_adder.entities) == 2
+    assert len(sensor_adder.entities) == 2
+    # off is excluded -> only low and high, recreated plus their settings.
+    assert len(_thresholds(number_adder.entities)) == 4
+    assert len(_settings(number_adder.entities)) == 4
+
+
+def test_reset_entities_empties_the_entity_bucket() -> None:
+    """The reset clears the published entities, so no stale control is served."""
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, ["low", "high"])
+    manager = AutoFanFeatureManager(runtime, hass)
+    _register(hass, runtime.unique_id)
+
+    manager.ensure_entities()
+    bucket = entity_bucket(hass, runtime.unique_id)
+    bucket["switch"] = object()
+    bucket["numbers"]["low"] = object()
+
+    manager.reset_entities()
+
+    assert bucket["switch"] is None
+    assert bucket["numbers"] == {}
+    # The bucket itself is kept: the readers hold a reference to it.
+    assert entity_bucket(hass, runtime.unique_id) is bucket
+
+
 def test_ensure_entities_creates_number_for_new_fan_mode() -> None:
     """A fan_mode appearing later gets its own threshold number."""
     hass = FakeHass()

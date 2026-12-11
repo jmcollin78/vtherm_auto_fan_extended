@@ -263,6 +263,35 @@ L'ensemble des clés de la réponse est identique dans les deux cas ; seuls
 `errors` et `saved` changent de valeur. Une carte peut donc typer une seule
 forme, `SavePayload extends ConfigPayload`.
 
+### 4.5 Réponse d'un lot partiellement appliqué
+
+Un lot valide peut néanmoins nommer un champ qu'aucune entité ne peut recevoir :
+le contrôle n'a pas encore été créé pour ce thermostat, ou le motif qui l'a
+retiré se trouve dans le même lot. Ces clés sont collectées par `save_values`
+dans `SaveOutcome.not_applied`, et la réponse les nomme :
+
+```python
+{
+    **_config_payload(applied, unit),
+    "errors": {"<clé de champ>": ERR_NOT_APPLIED, ...},
+    "saved": False,
+}
+```
+
+La distinction avec 4.4 est importante : un refus n'écrit **rien**, alors qu'un
+lot partiellement appliqué écrit tout ce qu'il peut. `saved` vaut
+`not not_applied`, c'est-à-dire qu'il n'est vrai que si **toutes** les clés ont
+trouvé leur entité.
+
+Rien n'est stocké nulle part pour un champ sans entité. Répondre `saved: True`
+ferait afficher « la configuration a été enregistrée » à la carte, puis la
+valeur reviendrait à la lecture suivante — c'est exactement le symptôme d'un
+enregistrement perdu. Le code `ERR_NOT_APPLIED` (`"not_applied"`) est traduit par
+`error.not_applied` dans les deux catalogues de la carte.
+
+`apply_values` reste disponible comme enveloppe de `save_values` pour les
+appelants qui ne s'intéressent qu'aux valeurs écrites.
+
 ---
 
 ## 5. Description des champs
@@ -527,14 +556,16 @@ touchés.
 
 ## 8. L'écriture
 
-`apply_values` n'est appelé qu'avec un lot déjà accepté. Son ordre est
+`save_values` n'est appelé qu'avec un lot déjà accepté. Son ordre est
 délibéré.
 
 1. **Les valeurs d'entités d'abord**, dans l'ordre des clés du lot reçu. Une
-   entité absente n'est pas une erreur : le motif qui l'a retirée peut être dans
-   le même lot. L'écriture passe par `_publish`, qui affecte l'attribut `_attr_*`
-   puis appelle `async_write_ha_state()` — exactement ce que fait le setter de
-   l'entité.
+   entité absente n'est pas une erreur de validation : le motif qui l'a retirée
+   peut être dans le même lot. L'écriture passe par `_publish`, qui affecte
+   l'attribut `_attr_*` puis appelle `async_write_ha_state()` — exactement ce que
+   fait le setter de l'entité. `_publish` rend `False` quand il n'y a pas
+   d'entité : la clé est alors ajoutée à `SaveOutcome.not_applied` et le handler
+   la renvoie avec le code `not_applied` (voir 4.5).
 2. **Les réglages stockés ensuite**, dans **une seule** écriture d'entrée :
 
    ```python

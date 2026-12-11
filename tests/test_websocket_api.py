@@ -42,6 +42,7 @@ from custom_components.vtherm_auto_fan_extended.const import (
     THRESHOLD_MIN,
     DATA_WEBSOCKET_REGISTERED,
     ERR_INVALID_TYPE,
+    ERR_NOT_APPLIED,
     ERR_OUT_OF_RANGE,
     THRESHOLD_STEP,
     WS_GET_CONFIG,
@@ -433,6 +434,47 @@ async def test_an_empty_number_is_refused_by_name_and_writes_nothing(
     assert result["saved"] is False
     assert result["errors"] == {f"{FIELD_THRESHOLD_PREFIX}low": ERR_INVALID_TYPE}
     assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 1.5
+
+
+async def test_a_save_with_no_entity_reports_it_was_not_applied(hass, hass_ws_client):
+    """A valid value with no control to hold it is not reported as saved.
+
+    Nothing is stored anywhere for such a field, so answering a success would
+    tell the user their setting was kept while the next read shows the old value
+    again — the exact failure that makes a save look broken.
+    """
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(client, {FIELD_HYSTERESIS: 0.6})
+
+    assert result["saved"] is False
+    assert result["errors"] == {FIELD_HYSTERESIS: ERR_NOT_APPLIED}
+
+
+async def test_a_partly_written_save_names_only_the_missing_controls(
+    hass, hass_ws_client
+):
+    """The fields that found their entity are written, and only the others fail.
+
+    The batch is applied as far as it can be: refusing all of it would throw away
+    a valid change because an unrelated control is missing.
+    """
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass)
+    _populate(hass, thresholds={"low": 1.5}, rest_mode="low", enabled=True)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    result = await _save(
+        client, {f"{FIELD_THRESHOLD_PREFIX}low": 2.5, FIELD_MIN_DELAY: 3}
+    )
+
+    assert result["saved"] is False
+    assert result["errors"] == {FIELD_MIN_DELAY: ERR_NOT_APPLIED}
+    assert result["values"][f"{FIELD_THRESHOLD_PREFIX}low"] == 2.5
 
 
 async def test_a_non_administrator_cannot_read_the_configuration(

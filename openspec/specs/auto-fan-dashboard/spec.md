@@ -290,6 +290,29 @@ that the message can be displayed next to the control it concerns.
 - **WHEN** the save names a field that is not editable for the target
 - **THEN** the answer identifies that field and refuses it
 
+### Requirement: A value that was not applied is not reported as saved
+
+The save SHALL write each value it can and SHALL report, per field, the ones it
+could not apply. When a field has no entity to receive it — for instance a
+setting whose control has not been created for that thermostat yet — the answer
+SHALL name that field with a not-applied reason and SHALL NOT state that the
+save succeeded. The value is stored nowhere, so answering a success would let
+the card announce a save that reverts on the next read.
+
+#### Scenario: A field with no entity
+
+- **WHEN** the user saves a setting whose control does not exist for the
+  thermostat
+- **THEN** the answer names that field with a not-applied reason
+- **AND** the card does not announce that the configuration was saved
+- **AND** the card keeps what the user typed
+
+#### Scenario: Only the missing fields are named
+
+- **WHEN** a batch holds one field that is applied and one that is not
+- **THEN** the applied field is written
+- **AND** only the missing field is reported
+
 ### Requirement: The written values are the ones reported back
 
 A successful save SHALL answer with the effective stored values, and those values

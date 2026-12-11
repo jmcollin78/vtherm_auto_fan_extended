@@ -262,3 +262,7 @@ KIND_ENTITY = "entity"
 ERR_UNKNOWN_FIELD = "unknown_field"
 ERR_INVALID_TYPE = "invalid_type"
 ERR_OUT_OF_RANGE = "out_of_range"
+
+#: A field the batch was valid for but that had no entity to receive it. It is
+#: not a refusal of the value: the value is fine, the control is missing.
+ERR_NOT_APPLIED = "not_applied"

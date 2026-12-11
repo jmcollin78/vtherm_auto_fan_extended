@@ -38,13 +38,14 @@ from vtherm_api.log_collector import get_vtherm_logger
 
 from .config_store import (
     EffectiveConfig,
-    apply_values,
     resolve_effective,
+    save_values,
     sole_target,
     validate_values,
 )
 from .const import (
     DATA_WEBSOCKET_REGISTERED,
+    ERR_NOT_APPLIED,
     FAN_MODE_SOURCE_DOMAINS,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
@@ -238,14 +239,16 @@ async def ws_save_config(
         )
         return
 
-    applied = await apply_values(hass, thermostat or "", changes)
+    applied = await save_values(hass, thermostat or "", changes)
+
+    not_applied = {key: ERR_NOT_APPLIED for key in applied.not_applied}
 
     connection.send_result(
         msg["id"],
         {
-            **_config_payload(applied, unit),
-            "errors": {},
-            "saved": True,
+            **_config_payload(applied.effective, unit),
+            "errors": not_applied,
+            "saved": not not_applied,
         },
     )
 

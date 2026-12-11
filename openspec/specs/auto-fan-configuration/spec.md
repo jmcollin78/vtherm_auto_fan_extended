@@ -132,6 +132,12 @@ When a configuration entry is set up while Home Assistant is already running,
 the plugin SHALL reload the targeted `over_climate` VTherm entry so it picks up
 the newly registered feature manager.
 
+The plugin SHALL resolve the entry to reload from the target `unique_id` through
+the entity registry: a VTherm derives its `unique_id` from its own config entry
+id, but that entry does not keep the `unique_id` back, so the registered climate
+entity is the only join between the two. Saving or reconfiguring one thermostat
+SHALL therefore reload that thermostat alone.
+
 During initial Home Assistant startup, the plugin SHALL NOT reload the VTherm
 entries, since VTherm restores its own entries independently.
 
@@ -139,6 +145,17 @@ entries, since VTherm restores its own entries independently.
 
 - **WHEN** a config entry is added while Home Assistant is running
 - **THEN** the targeted VTherm entry is reloaded
+
+#### Scenario: Saving a configuration
+
+- **WHEN** the values of a thermostat are saved from the dashboard card
+- **THEN** the VTherm entry of that thermostat is reloaded
+- **AND** the other VTherm entries are not
+
+#### Scenario: Target without a climate yet
+
+- **WHEN** the target `unique_id` has no climate entity in the entity registry
+- **THEN** no VTherm entry is reloaded
 
 #### Scenario: No reload during startup
 
@@ -176,6 +193,30 @@ SHALL trigger the factory unregister and a reload of the affected VTherms.
 - **WHEN** the last configuration entry of the plugin is unloaded
 - **THEN** the feature manager factory is unregistered
 - **AND** the affected VTherm entries are reloaded
+
+### Requirement: An unload makes the manager forget its entities
+
+The feature manager is owned by the VTherm, not by the plugin config entry, so
+it outlives a reload of that entry while the platforms and their entities are
+destroyed. On unload the plugin SHALL therefore clear the manager's created
+flags and empty its entity bucket in place, and SHALL drop the `async_add_entities`
+callbacks the unloaded platforms registered.
+
+Without this reset the next cycle would consider the entities still created,
+skip their creation, and leave the VTherm with no control for a later save to
+write into.
+
+#### Scenario: Reloading a plugin entry
+
+- **WHEN** a configuration entry is unloaded and loaded again
+- **THEN** the manager recreates the switch, the sensor, the selection and the
+  threshold numbers
+- **AND** a configuration saved afterwards reaches those entities
+
+#### Scenario: A callback of an unloaded platform
+
+- **WHEN** a platform has been unloaded
+- **THEN** its `async_add_entities` callback is no longer used
 
 ### Requirement: Legacy helper device cleanup
 

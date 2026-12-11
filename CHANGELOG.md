@@ -26,6 +26,26 @@ its section is dated and moved here from `[Unreleased]`.
   its own label, and the placeholder of each number box is unchanged. The
   thresholds are left alone, since their grid hides every label the same way.
 
+### Fixed
+
+- **A saved setting is no longer reported as stored when nothing could hold
+  it.** The `config/save` command now answers `saved: false` with a
+  `not_applied` code per field when the batch named a setting whose control does
+  not exist for that thermostat, instead of a blanket success that reverted on
+  the next read. The card shows `This setting has no control to be applied to
+  yet.` under the field and keeps what was typed.
+- **Saving a configuration reloads the right VTherm again.** The reload now
+  joins the target `unique_id` to its VTherm config entry through the entity
+  registry: the previous comparison of `entry.unique_id` never matched, so a
+  save updated the entry but the thermostat kept the old configuration and every
+  value appeared to be lost.
+- **A reloaded plugin entry recreates its entities.** The feature manager is
+  owned by the VTherm and outlives a reload of the plugin config entry, so the
+  unload now clears its created flags, empties its entity bucket in place and
+  drops the `async_add_entities` callbacks of the unloaded platforms. Without
+  that reset the entities were never recreated and a save had no control left
+  to write into.
+
 ## [1.2.0-beta1] — 2026-12-09
 
 ### Added

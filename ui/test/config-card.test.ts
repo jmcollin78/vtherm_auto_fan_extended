@@ -97,6 +97,13 @@ interface Server {
     writes: number;
     /** Every batch the server received, accepted or not. */
     readonly batches: Record<string, unknown>[];
+    /**
+     * The keys the integration has no entity for.
+     *
+     * A batch naming one of them cannot store the value anywhere, so the
+     * answer carries `not_applied` for that key instead of a silent success.
+     */
+    readonly missing: Set<string>;
 }
 
 /** A fresh set of values in effect: every fan mode participates. */
@@ -255,8 +262,24 @@ function installServer(hass: FakeHass, server: Server): void {
                 if (Object.keys(errors).length > 0) {
                     return { ...payloadOf(server), saved: false, errors };
                 }
-                Object.assign(server.values, values);
+                // A key with no entity has nowhere to be stored, so it is
+                // reported instead of being counted as a silent success.
+                const notApplied = Object.keys(values).filter((key) =>
+                    server.missing.has(key),
+                );
+                for (const [key, value] of Object.entries(values)) {
+                    if (!notApplied.includes(key)) {
+                        server.values[key] = value;
+                    }
+                }
                 server.writes += 1;
+                if (notApplied.length > 0) {
+                    const reported: Record<string, string> = {};
+                    for (const key of notApplied) {
+                        reported[key] = "not_applied";
+                    }
+                    return { ...payloadOf(server), saved: false, errors: reported };
+                }
                 const patterns = values[FIELD_EXCLUSION_PATTERNS];
                 if (Array.isArray(patterns)) {
                     const kept = participantsOf((patterns as unknown[]).map(String));
@@ -482,7 +505,7 @@ function defineRealSelectorDefault(): void {
 beforeEach(() => {
     defineRealSelectorDefault();
     defineHaControlMocks();
-    server = { values: freshValues(), writes: 0, batches: [] };
+    server = { values: freshValues(), writes: 0, batches: [], missing: new Set() };
     if (customElements.get(TAG) === undefined) {
         customElements.define(TAG, AutoFanConfigCard);
     }
@@ -1270,6 +1293,36 @@ describe("a refusal", () => {
         const reason = fieldOf(card, thresholdLabel("on_low")).querySelector(".error");
         expect(reason?.textContent?.trim()).toBe("This value has the wrong type.");
         expect(textOf(card)).not.toContain("The configuration was saved.");
+    });
+
+    it("names a field that had no control to be applied to", async () => {
+        const hass = createFakeHass();
+        installServer(hass, server);
+
+        // The management switch has not been created yet, so the integration
+        // has nowhere to store the value. Answering a plain success would let
+        // the card announce a save and then revert on the next read.
+        server.missing.add(FIELD_MIN_DELAY);
+        const card = await renderCard(hass);
+
+        selectorOf(card, "Minimum delay between changes (minutes)").change(15);
+        await settle(card);
+        buttonOf(card, "Save").click();
+        await settle(card);
+
+        expect(server.batches).toEqual([{ [FIELD_MIN_DELAY]: 15 }]);
+        expect(server.values[FIELD_MIN_DELAY]).toBe(5);
+
+        // The card reports the field instead of claiming the save.
+        const reason = fieldOf(card, "Minimum delay between changes (minutes)").querySelector(
+            ".error",
+        );
+        expect(reason?.textContent?.trim()).toBe(
+            "This setting has no control to be applied to yet.",
+        );
+        expect(textOf(card)).not.toContain("The configuration was saved.");
+        // The typed value is kept, so the user does not retype it.
+        expect(selectorOf(card, "Minimum delay between changes (minutes)").value).toBe(15);
     });
 });
 

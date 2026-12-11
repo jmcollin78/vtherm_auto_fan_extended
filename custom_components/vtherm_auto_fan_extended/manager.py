@@ -45,7 +45,12 @@ from .const import (
     PLATFORM_SENSOR,
     PLATFORM_SWITCH,
 )
-from .registry import add_entities_registry, entity_bucket, managers
+from .registry import (
+    add_entities_registry,
+    empty_entity_bucket,
+    entity_bucket,
+    managers,
+)
 from .selection import (
     FanModeSource,
     compile_exclusion_patterns,
@@ -692,6 +697,32 @@ class AutoFanFeatureManager:
             return dev_reg.async_get(entry.device_id)
         except (KeyError, AttributeError):
             return None
+
+    def reset_entities(self) -> None:
+        """Forget every entity created so far.
+
+        The manager is owned by the VTherm, not by the plugin config entry, so
+        it outlives a reload of that entry. The platforms are destroyed on
+        unload and take their entities with them, while this instance keeps its
+        created flags. Without this reset the next cycle would believe the
+        entities still exist and never recreate them, leaving the VTherm with
+        no control to write a configuration to.
+
+        A reload of the VTherm itself builds a new manager and does not need
+        this; a reload of the plugin entry does.
+        """
+        self._created_number_fan_modes.clear()
+        self._rest_select_created = False
+        self._switch_created = False
+        self._sensor_created = False
+        self._hysteresis_created = False
+        self._min_delay_created = False
+        # Emptied in place: the platforms write into this mapping through
+        # ``entity_bucket`` and would otherwise publish into a discarded one.
+        snapshot = empty_entity_bucket()
+        bucket = entity_bucket(self._hass, self._vtherm.unique_id)
+        bucket.clear()
+        bucket.update(snapshot)
 
     def ensure_entities(self) -> None:
         """Create the auto fan entities as soon as they can be created.

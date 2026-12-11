@@ -51,21 +51,34 @@ def entities_registry(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     return _domain_data(hass).setdefault(DATA_ENTITIES, {})
 
 
+def empty_entity_bucket() -> dict[str, Any]:
+    """Return a fresh, empty entity bucket."""
+    return {
+        "numbers": {},
+        "select": None,
+        "switch": None,
+        "sensor": None,
+        # Settings that are not tied to a fan_mode: they get their own
+        # slot so they never appear in the fan_mode -> threshold map.
+        "hysteresis": None,
+        "min_delay": None,
+    }
+
+
 def entity_bucket(hass: HomeAssistant, unique_id: str) -> dict[str, Any]:
     """Return the entity bucket for a VTherm unique_id, creating it if needed."""
-    return entities_registry(hass).setdefault(
-        unique_id,
-        {
-            "numbers": {},
-            "select": None,
-            "switch": None,
-            "sensor": None,
-            # Settings that are not tied to a fan_mode: they get their own
-            # slot so they never appear in the fan_mode -> threshold map.
-            "hysteresis": None,
-            "min_delay": None,
-        },
-    )
+    return entities_registry(hass).setdefault(unique_id, empty_entity_bucket())
+
+
+def discard_platforms(hass: HomeAssistant, unique_id: str) -> None:
+    """Drop the add-entities callbacks of a VTherm.
+
+    The callbacks belong to the entity platforms that registered them. Once
+    those platforms are unloaded they must not be used again, or the plugin
+    would keep adding entities with a callback that no longer has a platform
+    to attach them to.
+    """
+    add_entities_registry(hass).pop(unique_id, None)
 
 
 class ManagerBoundEntity:

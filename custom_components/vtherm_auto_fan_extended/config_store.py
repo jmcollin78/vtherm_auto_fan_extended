@@ -101,6 +101,21 @@ class EffectiveConfig:
     is_fahrenheit: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class SaveOutcome:
+    """What one save left behind.
+
+    ``effective`` is the configuration as it can now be read. ``not_applied``
+    names the fields of the batch that had no entity to receive them: their
+    value is valid, so they are not refused, but nothing holds them, and a save
+    that reports a success for them would tell the user a setting was stored
+    while the control that carries it is missing.
+    """
+
+    effective: EffectiveConfig
+    not_applied: tuple[str, ...] = ()
+
+
 def _config_entries(hass: Any) -> list[Any]:
     """Return the plugin config entries, or an empty list when unreadable."""
     config_entries = getattr(hass, "config_entries", None)
@@ -426,25 +441,27 @@ def _validate_participants(
 # ---------------------------------------------------------------------------
 
 
-def _publish(entity: Any, attribute: str, value: Any) -> None:
+def _publish(entity: Any, attribute: str, value: Any) -> bool:
     """Write one entity attribute and publish it.
 
     The ``_attr_*`` assignment is the write the entity's own setter performs, and
     it cannot fail once the batch is validated. A missing entity means the
     setting has no control right now, which is not an error: the pattern that
-    removed it is in the same batch.
+    removed it is in the same batch. It does mean nothing holds the value, so
+    the caller is told so instead of believing the write landed.
     """
     if entity is None:
-        return
+        return False
     setattr(entity, attribute, value)
     write_state = getattr(entity, "async_write_ha_state", None)
     if write_state is not None:
         write_state()
+    return True
 
 
-async def apply_values(
+async def save_values(
     hass: HomeAssistant, thermostat: str, changes: dict[str, Any]
-) -> EffectiveConfig:
+) -> SaveOutcome:
     """Write a batch that :func:`validate_values` has already accepted.
 
     The order is deliberate. Entity values are written first because they cannot
@@ -462,22 +479,35 @@ async def apply_values(
     entities and re-evaluates everything, so the manager is not refreshed a
     second time here. When no entry data changed no reload happens, and the
     manager is refreshed exactly once for the whole batch — not once per field.
+
+    The fields that found no entity are returned rather than dropped silently:
+    the caller reports the save as written only for the fields that were.
     """
     entry = target_entry(hass, thermostat)
     bucket = entity_bucket(hass, thermostat)
+    not_applied: list[str] = []
 
     for key, value in changes.items():
         fan_mode = _threshold_fan_mode(key)
+        written = True
         if fan_mode is not None:
-            _publish(bucket["numbers"].get(fan_mode), "_attr_native_value", float(value))
+            written = _publish(
+                bucket["numbers"].get(fan_mode), "_attr_native_value", float(value)
+            )
         elif key == FIELD_REST_MODE:
-            _publish(bucket["select"], "_attr_current_option", value)
+            written = _publish(bucket["select"], "_attr_current_option", value)
         elif key == FIELD_ENABLED:
-            _publish(bucket["switch"], "_attr_is_on", value)
+            written = _publish(bucket["switch"], "_attr_is_on", value)
         elif key == FIELD_HYSTERESIS:
-            _publish(bucket.get("hysteresis"), "_attr_native_value", float(value))
+            written = _publish(
+                bucket.get("hysteresis"), "_attr_native_value", float(value)
+            )
         elif key == FIELD_MIN_DELAY:
-            _publish(bucket.get("min_delay"), "_attr_native_value", int(value))
+            written = _publish(
+                bucket.get("min_delay"), "_attr_native_value", int(value)
+            )
+        if not written:
+            not_applied.append(key)
 
     data = _merged_entry_data(entry, changes)
 
@@ -488,7 +518,18 @@ async def apply_values(
         if manager is not None:
             await manager.on_config_changed()
 
-    return resolve_effective(hass, thermostat)
+    return SaveOutcome(
+        effective=resolve_effective(hass, thermostat),
+        not_applied=tuple(not_applied),
+    )
+
+
+async def apply_values(
+    hass: HomeAssistant, thermostat: str, changes: dict[str, Any]
+) -> EffectiveConfig:
+    """Write a batch and return the configuration now in effect."""
+    outcome = await save_values(hass, thermostat, changes)
+    return outcome.effective
 
 
 def _merged_entry_data(entry: Any, changes: dict[str, Any]) -> dict[str, Any] | None:

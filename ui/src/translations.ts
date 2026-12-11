@@ -60,6 +60,7 @@ export const en = {
     "error.unknown_field": "This field is not known to the integration.",
     "error.invalid_type": "This value has the wrong type.",
     "error.out_of_range": "This value is outside the allowed range.",
+    "error.not_applied": "This setting has no control to be applied to yet.",
     "error.unauthorized": "Only an administrator may change this configuration.",
     "error.unknown": "The configuration could not be saved.",
 };
@@ -113,6 +114,7 @@ export const fr = {
     "error.unknown_field": "Ce champ n'est pas connu de l'intégration.",
     "error.invalid_type": "Cette valeur n'a pas le bon type.",
     "error.out_of_range": "Cette valeur est hors de la plage autorisée.",
+    "error.not_applied": "Ce réglage n'a pas encore de contrôle auquel s'appliquer.",
     "error.unauthorized": "Seul un administrateur peut modifier cette configuration.",
     "error.unknown": "La configuration n'a pas pu être enregistrée.",
 } satisfies CompleteCatalog<typeof en>;
