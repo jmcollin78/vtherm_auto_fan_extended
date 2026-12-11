@@ -22,7 +22,12 @@ from .const import (
     PLATFORM_SELECT,
 )
 from .manager import AutoFanFeatureManager
-from .registry import add_entities_registry, entity_bucket, get_manager
+from .registry import (
+    ManagerBoundEntity,
+    add_entities_registry,
+    entity_bucket,
+    get_manager,
+)
 
 _LOGGER = get_vtherm_logger(__name__)
 
@@ -46,7 +51,7 @@ async def async_setup_entry(
         manager.ensure_entities()
 
 
-class RestModeSelect(RestoreEntity, SelectEntity):
+class RestModeSelect(ManagerBoundEntity, RestoreEntity, SelectEntity):
     """Rest fan_mode applied when the temperature gap is low."""
 
     _attr_entity_category = EntityCategory.CONFIG

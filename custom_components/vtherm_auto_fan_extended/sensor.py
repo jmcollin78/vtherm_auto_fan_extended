@@ -21,7 +21,12 @@ from .const import (
     PLATFORM_SENSOR,
 )
 from .manager import AutoFanFeatureManager
-from .registry import add_entities_registry, entity_bucket, get_manager
+from .registry import (
+    ManagerBoundEntity,
+    add_entities_registry,
+    entity_bucket,
+    get_manager,
+)
 
 _LOGGER = get_vtherm_logger(__name__)
 
@@ -45,7 +50,7 @@ async def async_setup_entry(
         manager.ensure_entities()
 
 
-class AutoFanCurrentFanModeSensor(RestoreSensor):
+class AutoFanCurrentFanModeSensor(ManagerBoundEntity, RestoreSensor):
     """Sensor exposing the fan_mode currently sent to the underlying."""
 
     _attr_has_entity_name = True

@@ -66,3 +66,10 @@ def entity_bucket(hass: HomeAssistant, unique_id: str) -> dict[str, Any]:
             "min_delay": None,
         },
     )
+
+
+class ManagerBoundEntity:
+    _manager: "AutoFanFeatureManager"
+
+    def bind_manager(self, manager: "AutoFanFeatureManager") -> None:
+        self._manager = manager
