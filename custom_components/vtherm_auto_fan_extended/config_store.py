@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 
 from .const import (
@@ -32,6 +33,7 @@ from .const import (
     DOMAIN,
     ERR_INVALID_REGEX,
     ERR_INVALID_TYPE,
+    ERR_LAST_CONFIG_ENTRY,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
@@ -47,6 +49,8 @@ from .const import (
     HYSTERESIS_MIN,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -91,7 +95,10 @@ class EffectiveConfig:
     ``values`` is keyed by the field keys the card edits, so a field and its
     value always travel together. ``fan_modes`` holds the rest-mode choices,
     which the card must not invent either. ``is_fahrenheit`` names the runtime
-    temperature unit, which the hysteresis bounds follow.
+    temperature unit, which the hysteresis bounds follow. ``scope`` tells
+    whether a dedicated config entry owns the settings or the thermostat runs
+    on the central defaults, and ``can_revert`` tells whether removing the
+    dedicated entry would leave the integration loaded.
     """
 
     thermostat: str
@@ -99,6 +106,17 @@ class EffectiveConfig:
     values: dict[str, Any]
     fan_modes: tuple[str, ...]
     is_fahrenheit: bool = False
+    scope: str = SCOPE_GLOBAL
+    can_revert: bool = False
+
+
+class ConfigStoreError(Exception):
+    """A refused operation, carrying a stable code the frontend translates."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,12 +281,15 @@ def resolve_effective(hass: Any, vtherm_uid: str) -> EffectiveConfig:
     values[FIELD_EXCLUSION_PATTERNS] = _stored_patterns(entry)
     values[FIELD_FAN_MODE_SELECT_ENTITY] = _stored_select_entity(entry)
 
+    entries = _config_entries(hass)
     return EffectiveConfig(
         thermostat=vtherm_uid,
         entry_id=entry.entry_id if entry is not None else None,
         values=values,
         fan_modes=tuple(fan_modes),
         is_fahrenheit=_is_fahrenheit(hass),
+        scope=SCOPE_DEDICATED if entry is not None else SCOPE_GLOBAL,
+        can_revert=entry is not None and len(entries) > 1,
     )
 
 
@@ -562,4 +583,71 @@ def _merged_entry_data(entry: Any, changes: dict[str, Any]) -> dict[str, Any] | 
             changed = True
 
     return data if changed else None
+
+
+# ---------------------------------------------------------------------------
+# Dedicated entry lifecycle
+# ---------------------------------------------------------------------------
+
+
+def _new_dedicated_entry(vtherm_uid: str, title: str) -> ConfigEntry:
+    """Build a dedicated config entry seeded with the default patterns."""
+    return ConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_TARGET_VTHERM: vtherm_uid,
+            CONF_EXCLUSION_PATTERNS: list(DEFAULT_EXCLUSION_PATTERNS),
+        },
+        options={},
+        title=title,
+        unique_id=f"{DOMAIN}-{vtherm_uid}",
+        source="user",
+        minor_version=1,
+        version=1,
+        discovery_keys={},
+        subentries_data=None,
+    )
+
+
+async def async_create_dedicated_entry(
+    hass: HomeAssistant,
+    vtherm_uid: str,
+    title: str,
+) -> ConfigEntry:
+    """Create and add the dedicated config entry of a VTherm.
+
+    Idempotent: if the thermostat already has a dedicated entry, it is returned
+    as is. Adding the entry triggers ``async_setup_entry``, which forwards the
+    platforms and creates the entities for the target VTherm.
+    """
+    existing = target_entry(hass, vtherm_uid)
+    if existing is not None:
+        return existing
+
+    entry = _new_dedicated_entry(vtherm_uid, title)
+    await hass.config_entries.async_add(entry)
+    return entry
+
+
+async def async_remove_dedicated_entry(
+    hass: HomeAssistant,
+    vtherm_uid: str,
+) -> bool:
+    """Remove the dedicated config entry of a VTherm, returning to defaults.
+
+    Refuses to remove the sole remaining entry of the integration: unloading
+    the last entry withdraws the factory, dashboard plugin and WebSocket
+    commands for every thermostat.
+    """
+    entry = target_entry(hass, vtherm_uid)
+    if entry is None:
+        return False
+    if len(_config_entries(hass)) <= 1:
+        raise ConfigStoreError(
+            ERR_LAST_CONFIG_ENTRY,
+            "Cannot remove the only configuration entry of the integration",
+        )
+    await hass.config_entries.async_remove(entry.entry_id)
+    return True
+
 

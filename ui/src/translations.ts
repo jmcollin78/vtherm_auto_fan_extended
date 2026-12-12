@@ -31,6 +31,18 @@ export const en = {
     "widget.inactive": "inactive",
 
     "config.title": "Auto fan",
+    "config.scope": "Configuration scope",
+    "config.scope.global":
+        "This thermostat uses the central configuration. Create a dedicated configuration to customise its settings.",
+    "config.scope.dedicated":
+        "These settings come from a configuration dedicated to this thermostat.",
+    "config.scope.enable": "Personalise this thermostat",
+    "config.scope.disable": "Use the central configuration",
+    "config.scope.pending": "Switching scope…",
+    "config.scope.immediate":
+        "The scope change takes effect immediately, without waiting for a save.",
+    "config.readonly":
+        "The fields are read-only while using the central configuration.",
     "config.group.thresholds": "Thresholds",
     "config.group.control": "Control",
     "config.group.general": "Settings",
@@ -61,6 +73,10 @@ export const en = {
     "error.invalid_type": "This value has the wrong type.",
     "error.out_of_range": "This value is outside the allowed range.",
     "error.not_applied": "This setting has no control to be applied to yet.",
+    "error.no_config_entry":
+        "No dedicated configuration entry owns the settings of this thermostat.",
+    "error.last_config_entry":
+        "This is the only Auto Fan configuration entry and cannot be removed from here.",
     "error.unauthorized": "Only an administrator may change this configuration.",
     "error.unknown": "The configuration could not be saved.",
 };
@@ -85,6 +101,18 @@ export const fr = {
     "widget.inactive": "inactif",
 
     "config.title": "Ventilateur auto",
+    "config.scope": "Provenance de la configuration",
+    "config.scope.global":
+        "Ce thermostat utilise la configuration centrale. Créez une configuration dédiée pour personnaliser ses réglages.",
+    "config.scope.dedicated":
+        "Ces réglages viennent d'une configuration dédiée à ce thermostat.",
+    "config.scope.enable": "Personnaliser ce thermostat",
+    "config.scope.disable": "Revenir à la configuration centrale",
+    "config.scope.pending": "Bascule en cours…",
+    "config.scope.immediate":
+        "La bascule prend effet immédiatement, sans attendre un enregistrement.",
+    "config.readonly":
+        "Les champs sont en lecture seule tant que la configuration centrale est utilisée.",
     "config.group.thresholds": "Seuils",
     "config.group.control": "Pilotage",
     "config.group.general": "Réglages",
@@ -115,6 +143,10 @@ export const fr = {
     "error.invalid_type": "Cette valeur n'a pas le bon type.",
     "error.out_of_range": "Cette valeur est hors de la plage autorisée.",
     "error.not_applied": "Ce réglage n'a pas encore de contrôle auquel s'appliquer.",
+    "error.no_config_entry":
+        "Aucune entrée de configuration dédiée ne porte les réglages de ce thermostat.",
+    "error.last_config_entry":
+        "C'est la seule entrée de configuration Auto Fan ; elle ne peut pas être supprimée depuis cette page.",
     "error.unauthorized": "Seul un administrateur peut modifier cette configuration.",
     "error.unknown": "La configuration n'a pas pu être enregistrée.",
 } satisfies CompleteCatalog<typeof en>;

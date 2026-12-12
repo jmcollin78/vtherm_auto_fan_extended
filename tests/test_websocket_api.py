@@ -42,11 +42,16 @@ from custom_components.vtherm_auto_fan_extended.const import (
     THRESHOLD_MIN,
     DATA_WEBSOCKET_REGISTERED,
     ERR_INVALID_TYPE,
+    ERR_LAST_CONFIG_ENTRY,
+    ERR_NO_CONFIG_ENTRY,
     ERR_NOT_APPLIED,
     ERR_OUT_OF_RANGE,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
     THRESHOLD_STEP,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
 )
 from custom_components.vtherm_auto_fan_extended.registry import entity_bucket
 from custom_components.vtherm_auto_fan_extended.websocket_api import (
@@ -532,9 +537,10 @@ async def test_setting_up_twice_leaves_a_single_handler(hass):
     assert set(handlers) == set(registered)
     assert handlers[WS_GET_CONFIG] is registered[WS_GET_CONFIG]
     assert handlers[WS_SAVE_CONFIG] is registered[WS_SAVE_CONFIG]
+    assert handlers[WS_SET_SCOPE] is registered[WS_SET_SCOPE]
 
 
-async def test_unregistering_removes_both_commands_once(hass):
+async def test_unregistering_removes_all_three_commands_once(hass):
     """Unloading the last entry withdraws the commands, harmlessly twice."""
     await async_setup_commands(hass)
 
@@ -544,6 +550,7 @@ async def test_unregistering_removes_both_commands_once(hass):
     handlers = hass.data.get(websocket_api.const.DOMAIN, {})
     assert WS_GET_CONFIG not in handlers
     assert WS_SAVE_CONFIG not in handlers
+    assert WS_SET_SCOPE not in handlers
     assert hass.data[DOMAIN][DATA_WEBSOCKET_REGISTERED] is False
 
 
@@ -597,6 +604,123 @@ async def test_min_delay_field_is_unitless_and_in_minutes(hass, hass_ws_client):
     assert field["max"] == MIN_DELAY_MAX
     assert field["step"] == MIN_DELAY_STEP
     assert field["unit"] is None
+
+
+async def test_get_reports_scope_and_can_revert(hass, hass_ws_client):
+    """Config read reports global scope without an entry and dedicated with one."""
+    hass.data.setdefault(DOMAIN, {})
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    without_entry = await _get(client, thermostat="vt-central")
+    assert without_entry["scope"] == SCOPE_GLOBAL
+    assert without_entry["entry_id"] is None
+    assert without_entry["can_revert"] is False
+
+    entry = _add_entry(hass, target="vt-dedicated")
+    with_entry = await _get(client, thermostat="vt-dedicated")
+    assert with_entry["scope"] == SCOPE_DEDICATED
+    assert with_entry["entry_id"] == entry.entry_id
+    assert with_entry["can_revert"] is False
+
+    _add_entry(hass, target="vt-other")
+    with_two = await _get(client, thermostat="vt-dedicated")
+    assert with_two["can_revert"] is True
+
+
+async def test_save_refuses_thermostat_without_dedicated_entry(hass, hass_ws_client):
+    """Saving settings for a thermostat with no dedicated entry returns an error."""
+    hass.data.setdefault(DOMAIN, {})
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": WS_SAVE_CONFIG,
+            "thermostat": "vt-no-entry",
+            "values": {FIELD_EXCLUSION_PATTERNS: ["auto"]},
+        }
+    )
+    response = await client.receive_json()
+
+    assert not response["success"]
+    assert response["error"]["code"] == ERR_NO_CONFIG_ENTRY
+
+
+async def test_set_scope_creates_and_removes_dedicated_entry(hass, hass_ws_client):
+    """Switching scope creates a dedicated entry and can revert when another exists."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass, target="vt-existing")
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": WS_SET_SCOPE,
+            "thermostat": "vt-new",
+            "scope": SCOPE_DEDICATED,
+        }
+    )
+    created = await client.receive_json()
+    assert created["success"], created
+    assert created["result"]["scope"] == SCOPE_DEDICATED
+    assert created["result"]["entry_id"] is not None
+    assert created["result"]["can_revert"] is True
+
+    await client.send_json_auto_id(
+        {
+            "type": WS_SET_SCOPE,
+            "thermostat": "vt-new",
+            "scope": SCOPE_GLOBAL,
+        }
+    )
+    reverted = await client.receive_json()
+    assert reverted["success"], reverted
+    assert reverted["result"]["scope"] == SCOPE_GLOBAL
+    assert reverted["result"]["entry_id"] is None
+    assert reverted["result"]["can_revert"] is False
+
+
+async def test_set_scope_refuses_removing_the_only_entry(hass, hass_ws_client):
+    """Reverting the sole entry returns ERR_LAST_CONFIG_ENTRY."""
+    hass.data.setdefault(DOMAIN, {})
+    _add_entry(hass, target=UID)
+    client = await hass_ws_client(hass)
+    _register(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": WS_SET_SCOPE,
+            "thermostat": UID,
+            "scope": SCOPE_GLOBAL,
+        }
+    )
+    response = await client.receive_json()
+
+    assert not response["success"]
+    assert response["error"]["code"] == ERR_LAST_CONFIG_ENTRY
+
+
+async def test_a_non_administrator_cannot_switch_scope(
+    hass, hass_ws_client, hass_read_only_access_token
+):
+    """Switching scope creates or removes config entries and requires admin."""
+    hass.data.setdefault(DOMAIN, {})
+    client = await hass_ws_client(hass, access_token=hass_read_only_access_token)
+    _register(hass)
+
+    await client.send_json_auto_id(
+        {
+            "type": WS_SET_SCOPE,
+            "thermostat": UID,
+            "scope": SCOPE_DEDICATED,
+        }
+    )
+    response = await client.receive_json()
+
+    assert not response["success"]
+    assert response["error"]["code"] == "unauthorized"
+
 
 
 async def test_the_settings_save_through_the_same_batch(hass, hass_ws_client):

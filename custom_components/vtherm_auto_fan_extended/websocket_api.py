@@ -31,20 +31,25 @@ from homeassistant.components.websocket_api.decorators import (
     websocket_command,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.const import UnitOfTemperature
 from vtherm_api.log_collector import get_vtherm_logger
 
 from .config_store import (
+    ConfigStoreError,
     EffectiveConfig,
+    async_create_dedicated_entry,
+    async_remove_dedicated_entry,
     resolve_effective,
     save_values,
     sole_target,
     validate_values,
 )
 from .const import (
+    CLIMATE_DOMAIN,
     DATA_WEBSOCKET_REGISTERED,
+    ERR_NO_CONFIG_ENTRY,
     ERR_NOT_APPLIED,
     FAN_MODE_SOURCE_DOMAINS,
     FIELD_ENABLED,
@@ -66,11 +71,15 @@ from .const import (
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
     MIN_DELAY_STEP,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
+    THERMOSTAT_DOMAIN,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     THRESHOLD_STEP,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
 )
 from .registry import domain_data
 
@@ -78,6 +87,7 @@ _LOGGER = get_vtherm_logger(__name__)
 
 ATTR_THERMOSTAT = "thermostat"
 ATTR_VALUES = "values"
+ATTR_SCOPE = "scope"
 
 
 def _threshold_field(fan_mode: str, unit: str | None) -> dict[str, Any]:
@@ -163,13 +173,31 @@ def _fields_payload(effective: EffectiveConfig, unit: str | None) -> list[dict[s
 
 
 def _config_payload(effective: EffectiveConfig, unit: str | None) -> dict[str, Any]:
-    """Build the answer shared by the read and the save command."""
+    """Build the answer shared by the read, save and scope commands."""
     return {
         "thermostat": effective.thermostat,
+        "scope": effective.scope,
+        "can_revert": effective.can_revert,
         "entry_id": effective.entry_id,
         "values": effective.values,
         "fields": _fields_payload(effective, unit),
     }
+
+
+def resolve_thermostat_name(hass: HomeAssistant, vtherm_uid: str) -> str:
+    """Return the displayed name of a VTherm, for a dedicated entry title."""
+    try:
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id(
+            CLIMATE_DOMAIN, THERMOSTAT_DOMAIN, vtherm_uid
+        )
+    except Exception:  # pylint: disable=broad-except
+        return vtherm_uid
+    if entity_id is None:
+        return vtherm_uid
+    state = hass.states.get(entity_id)
+    name = state.name if state is not None else None
+    return name or entity_id
 
 
 def _temperature_unit(hass: HomeAssistant) -> str | None:
@@ -226,6 +254,14 @@ async def ws_save_config(
     changes = dict(msg[ATTR_VALUES])
 
     effective = resolve_effective(hass, thermostat or "")
+    if effective.entry_id is None:
+        connection.send_error(
+            msg["id"],
+            ERR_NO_CONFIG_ENTRY,
+            "No configuration entry owns the settings of this thermostat",
+        )
+        return
+
     errors = validate_values(changes, effective)
 
     if errors:
@@ -253,10 +289,51 @@ async def ws_save_config(
     )
 
 
+@require_admin
+@websocket_command(
+    {
+        vol.Required("type"): WS_SET_SCOPE,
+        vol.Required(ATTR_THERMOSTAT): cv.string,
+        vol.Required(ATTR_SCOPE): vol.In([SCOPE_GLOBAL, SCOPE_DEDICATED]),
+    }
+)
+@async_response
+async def ws_set_scope(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Create or remove the dedicated config entry of a VTherm.
+
+    The change takes effect immediately and does not wait for the card's save
+    action: creating or removing a config entry is a structural change that a
+    local draft must not be able to undo.
+    """
+    thermostat = msg[ATTR_THERMOSTAT]
+    scope = msg[ATTR_SCOPE]
+
+    try:
+        if scope == SCOPE_DEDICATED:
+            await async_create_dedicated_entry(
+                hass, thermostat, resolve_thermostat_name(hass, thermostat)
+            )
+        else:
+            await async_remove_dedicated_entry(hass, thermostat)
+    except ConfigStoreError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+
+    effective = resolve_effective(hass, thermostat)
+    connection.send_result(
+        msg["id"], _config_payload(effective, _temperature_unit(hass))
+    )
+
+
 def async_register_commands(hass: HomeAssistant) -> None:
-    """Register the two commands, replacing any previous handler."""
+    """Register the three commands, replacing any previous handler."""
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_save_config)
+    websocket_api.async_register_command(hass, ws_set_scope)
 
 
 async def async_setup_commands(hass: HomeAssistant) -> bool:
@@ -279,12 +356,12 @@ async def async_setup_commands(hass: HomeAssistant) -> bool:
 
 
 def async_unregister_commands(hass: HomeAssistant) -> None:
-    """Drop both commands when no config entry remains."""
+    """Drop all three commands when no config entry remains."""
     if domain_data(hass).get(DATA_WEBSOCKET_REGISTERED) is not True:
         return
 
     handlers = hass.data.get(websocket_api.const.DOMAIN, {})
-    for command in (WS_GET_CONFIG, WS_SAVE_CONFIG):
+    for command in (WS_GET_CONFIG, WS_SAVE_CONFIG, WS_SET_SCOPE):
         handlers.pop(command, None)
     domain_data(hass)[DATA_WEBSOCKET_REGISTERED] = False
     _LOGGER.debug("Unregistered the AutoFan dashboard configuration API")

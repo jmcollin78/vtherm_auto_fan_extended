@@ -31,9 +31,12 @@ import {
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     KIND_ENTITY,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
     THRESHOLD_PREFIX,
     WS_GET_CONFIG,
     WS_SAVE_CONFIG,
+    WS_SET_SCOPE,
     rankOf,
 } from "../src/keys.js";
 import { translations } from "../src/translations.js";
@@ -104,6 +107,12 @@ interface Server {
      * answer carries `not_applied` for that key instead of a silent success.
      */
     readonly missing: Set<string>;
+    /** Current scope of the thermostat under test. */
+    scope?: typeof SCOPE_DEDICATED | typeof SCOPE_GLOBAL;
+    /** Whether reverting to the central configuration is allowed. */
+    canRevert?: boolean;
+    /** Recorded scope-switch calls. */
+    readonly scopeSwitches?: Array<{ thermostat: unknown; scope: unknown }>;
 }
 
 /** A fresh set of values in effect: every fan mode participates. */
@@ -165,9 +174,12 @@ function fieldsOf(server: Server): FieldPayload[] {
 
 /** The answer of the read, and of a save once the batch is applied. */
 function payloadOf(server: Server): ConfigPayload {
+    const scope = server.scope ?? SCOPE_DEDICATED;
     return {
         thermostat: THERMOSTAT_ID,
-        entry_id: THERMOSTAT_ID,
+        scope,
+        can_revert: server.canRevert ?? false,
+        entry_id: scope === SCOPE_DEDICATED ? THERMOSTAT_ID : null,
         values: { ...server.values },
         fields: fieldsOf(server),
     };
@@ -290,6 +302,18 @@ function installServer(hass: FakeHass, server: Server): void {
                     }
                 }
                 return { ...payloadOf(server), saved: true, errors: {} };
+            }
+            case WS_SET_SCOPE: {
+                const nextScope = sent["scope"] as typeof SCOPE_DEDICATED | typeof SCOPE_GLOBAL;
+                server.scopeSwitches?.push({
+                    thermostat: sent["thermostat"],
+                    scope: nextScope,
+                });
+                server.scope = nextScope;
+                if (nextScope === SCOPE_DEDICATED) {
+                    server.canRevert = true;
+                }
+                return payloadOf(server);
             }
             default:
                 throw new Error(`Unexpected message: ${String(message["type"])}`);
@@ -667,8 +691,13 @@ describe("the sections of the card", () => {
         const card = await renderCard(hass);
 
         // The exclusion patterns have a group of their own, drawn without a
-        // heading, so the three headings stay the ones of the settings.
-        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+        // heading, so the headings are the scope followed by the three setting groups.
+        expect(headingsOf(card)).toEqual([
+            "Configuration scope",
+            "Control",
+            "Thresholds",
+            "Settings",
+        ]);
 
         expect(headingOfField(card, thresholdLabel("on_low"))).toBe("Thresholds");
         expect(headingOfField(card, "Enable the auto fan")).toBe("Control");
@@ -690,7 +719,12 @@ describe("the sections of the card", () => {
         const patterns = patternRowOf(card);
         expect(rows.indexOf(settings as Element)).toBeLessThan(rows.indexOf(patterns));
         // The blocks are drawn without a section heading of their own.
-        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+        expect(headingsOf(card)).toEqual([
+            "Configuration scope",
+            "Control",
+            "Thresholds",
+            "Settings",
+        ]);
     });
 
     it("keeps exactly the one-line settings on the settings row", async () => {
@@ -757,7 +791,12 @@ describe("the sections of the card", () => {
         // heading, and no style of the card upper-cases it. The metrics below
         // are the ones Home Assistant gives its own label, so a titled field
         // and a self-labelled one line up.
-        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+        expect(headingsOf(card)).toEqual([
+            "Configuration scope",
+            "Control",
+            "Thresholds",
+            "Settings",
+        ]);
         const rule = /\.field-title\s*\{([^}]*)\}/.exec(styleTextOf(card));
         expect(rule?.[1]).toContain("display: block");
         // The 8px below the title is the gap Home Assistant itself leaves
@@ -787,7 +826,12 @@ describe("the sections of the card", () => {
         ]);
 
         // The groups keep their headings: a field is not a section.
-        expect(headingsOf(card)).toEqual(["Control", "Thresholds", "Settings"]);
+        expect(headingsOf(card)).toEqual([
+            "Configuration scope",
+            "Control",
+            "Thresholds",
+            "Settings",
+        ]);
     });
 
     it("draws the switch before the rest mode, whatever the order of the transport", async () => {
@@ -1409,6 +1453,8 @@ describe("the pattern blocks", () => {
 
         patternRemoveButtonOf(card, 2).click();
         await settle(card);
+        expect(patternRemoveButtonOf(card, 0).textContent?.trim()).toBe("×");
+        expect(patternRemoveButtonOf(card, 0).getAttribute("aria-label")).toBe("Remove");
         expect(patternControlsOf(card).map((control) => control.value)).toEqual([
             "a",
             "b",
@@ -1476,3 +1522,125 @@ describe("a change of the participants", () => {
         expect(buttonOf(card, "Save").disabled).toBe(true);
     });
 });
+
+describe("the configuration scope", () => {
+    it("is read-only on the central configuration and offers personalising the thermostat", async () => {
+        const hass = createFakeHass();
+        const scopeSwitches: Array<{ thermostat: unknown; scope: unknown }> = [];
+        const centralServer: Server = {
+            values: freshValues(),
+            writes: 0,
+            batches: [],
+            missing: new Set(),
+            scope: SCOPE_GLOBAL,
+            canRevert: false,
+            scopeSwitches,
+        };
+        installServer(hass, centralServer);
+        const card = await renderCard(hass);
+
+        expect(textOf(card)).toContain(
+            "This thermostat uses the central configuration.",
+        );
+        expect(textOf(card)).toContain(
+            "The fields are read-only while using the central configuration.",
+        );
+        for (const control of controlsOf(card)) {
+            expect(control.disabled).toBe(true);
+        }
+        expect(buttonOf(card, "Add a pattern").disabled).toBe(true);
+        expect(patternRemoveButtonOf(card, 0).disabled).toBe(true);
+        expect(buttonOf(card, "Save").disabled).toBe(true);
+        expect(buttonOf(card, "Discard").disabled).toBe(true);
+
+        const enableButton = buttonOf(card, "Personalise this thermostat");
+        expect(enableButton.disabled).toBe(false);
+
+        enableButton.click();
+        await settle(card);
+
+        expect(scopeSwitches).toEqual([
+            { thermostat: THERMOSTAT_ID, scope: SCOPE_DEDICATED },
+        ]);
+        expect(textOf(card)).toContain(
+            "These settings come from a configuration dedicated to this thermostat.",
+        );
+        for (const control of controlsOf(card)) {
+            expect(control.disabled).toBe(false);
+        }
+        expect(buttonOf(card, "Add a pattern").disabled).toBe(false);
+
+        // Once personalised, edits can be saved normally.
+        selectorOf(card, thresholdLabel("on_low")).change("0.8");
+        await settle(card);
+        expect(buttonOf(card, "Save").disabled).toBe(false);
+        buttonOf(card, "Save").click();
+        await settle(card);
+        expect(centralServer.writes).toBe(1);
+        expect(centralServer.values[`${THRESHOLD_PREFIX}on_low`]).toBe(0.8);
+    });
+
+    it("offers reverting to the central configuration only when another entry exists", async () => {
+        const hass = createFakeHass();
+        const scopeSwitches: Array<{ thermostat: unknown; scope: unknown }> = [];
+        const singleServer: Server = {
+            values: freshValues(),
+            writes: 0,
+            batches: [],
+            missing: new Set(),
+            scope: SCOPE_DEDICATED,
+            canRevert: false,
+            scopeSwitches,
+        };
+        installServer(hass, singleServer);
+        const card = await renderCard(hass);
+
+        const buttons = Array.from(card.shadowRoot?.querySelectorAll("button") ?? []).map(
+            (button) => button.textContent?.trim(),
+        );
+        expect(buttons).not.toContain("Use the central configuration");
+
+        // When another entry exists, the revert action is offered and switches back.
+        singleServer.canRevert = true;
+        card.thermostatId = "entry-2";
+        await settle(card);
+
+        const revertButton = buttonOf(card, "Use the central configuration");
+        revertButton.click();
+        await settle(card);
+
+        expect(scopeSwitches).toEqual([
+            { thermostat: THERMOSTAT_ID, scope: SCOPE_GLOBAL },
+        ]);
+        for (const control of controlsOf(card)) {
+            expect(control.disabled).toBe(true);
+        }
+    });
+
+    it("surfaces a translated error when switching scope fails", async () => {
+        const hass = createFakeHass();
+        hass.setWebSocketHandler((message) => {
+            if (message["type"] === WS_GET_CONFIG) {
+                return {
+                    ...payloadOf(server),
+                    scope: SCOPE_DEDICATED,
+                    can_revert: true,
+                };
+            }
+            if (message["type"] === WS_SET_SCOPE) {
+                return Promise.reject({ code: "last_config_entry" });
+            }
+            throw new Error(`Unexpected message: ${String(message["type"])}`);
+        });
+        const card = await renderCard(hass);
+
+        buttonOf(card, "Use the central configuration").click();
+        await settle(card);
+
+        expect(textOf(card)).toContain(
+            "This is the only Auto Fan configuration entry and cannot be removed from here.",
+        );
+        expect(buttonOf(card, "Use the central configuration").disabled).toBe(false);
+    });
+});
+

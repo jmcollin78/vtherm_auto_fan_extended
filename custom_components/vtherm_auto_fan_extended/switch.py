@@ -80,8 +80,10 @@ class AutoFanEnableSwitch(ManagerBoundEntity, RestoreEntity, SwitchEntity):
         entity_bucket(self.hass, self._manager.vtherm_unique_id)["switch"] = self
 
     async def async_will_remove_from_hass(self) -> None:
-        """Unregister from the manager."""
-        entity_bucket(self.hass, self._manager.vtherm_unique_id)["switch"] = None
+        """Unregister from the manager, unless a newer switch took the slot."""
+        bucket = entity_bucket(self.hass, self._manager.vtherm_unique_id)
+        if bucket.get("switch") is self:
+            bucket["switch"] = None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable the auto fan and re-evaluate."""

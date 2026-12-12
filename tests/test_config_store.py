@@ -26,7 +26,10 @@ from custom_components.vtherm_auto_fan_extended.config_flow import (
     _user_schema,
 )
 from custom_components.vtherm_auto_fan_extended.config_store import (
+    ConfigStoreError,
     apply_values,
+    async_create_dedicated_entry,
+    async_remove_dedicated_entry,
     invalid_patterns,
     resolve_effective,
     validate_patterns,
@@ -36,12 +39,14 @@ from custom_components.vtherm_auto_fan_extended.const import (
     CONF_EXCLUSION_PATTERNS,
     CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
+    DEFAULT_EXCLUSION_PATTERNS,
     DEFAULT_HYSTERESIS_CELSIUS,
     DEFAULT_HYSTERESIS_FAHRENHEIT,
     DEFAULT_MIN_DELAY_MINUTES,
     DOMAIN,
     ERR_INVALID_REGEX,
     ERR_INVALID_TYPE,
+    ERR_LAST_CONFIG_ENTRY,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
@@ -56,6 +61,8 @@ from custom_components.vtherm_auto_fan_extended.const import (
     HYSTERESIS_MIN,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -1086,3 +1093,93 @@ async def test_a_pattern_error_keeps_the_typed_select(hass):
     marker = _marker(result["data_schema"], CONF_FAN_MODE_SELECT_ENTITY)
     assert marker.description == {"suggested_value": "select.other"}
     assert entry.data[CONF_FAN_MODE_SELECT_ENTITY] == DECLARED_SELECT
+
+
+# ---------------------------------------------------------------------------
+# Group 6: scope resolution and dedicated entry lifecycle
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_effective_reports_global_scope_without_dedicated_entry(hass):
+    """A thermostat with no dedicated entry runs on the central defaults."""
+    effective = resolve_effective(hass, "vt-unconfigured")
+
+    assert effective.scope == SCOPE_GLOBAL
+    assert effective.entry_id is None
+    assert effective.can_revert is False
+
+
+async def test_resolve_effective_reports_dedicated_scope_and_can_revert(hass):
+    """can_revert is True only when another entry would keep the plugin loaded."""
+    first = await _add_entry(
+        hass, {CONF_TARGET_VTHERM: "vt-a", CONF_EXCLUSION_PATTERNS: ["low"]}
+    )
+
+    single = resolve_effective(hass, "vt-a")
+    assert single.scope == SCOPE_DEDICATED
+    assert single.entry_id == first.entry_id
+    assert single.can_revert is False
+
+    second = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_TARGET_VTHERM: "vt-b", CONF_EXCLUSION_PATTERNS: ["low"]},
+        title="vt-b",
+        unique_id=f"{DOMAIN}-vt-b",
+    )
+    second.add_to_hass(hass)
+
+    assert resolve_effective(hass, "vt-a").can_revert is True
+    assert resolve_effective(hass, "vt-b").can_revert is True
+
+
+async def test_create_dedicated_entry_is_idempotent_and_seeds_defaults(hass):
+    """Creating a dedicated entry sets the target, defaults and unique_id."""
+    created = await async_create_dedicated_entry(hass, "vt-new", "Living Room")
+
+    assert created.data == {
+        CONF_TARGET_VTHERM: "vt-new",
+        CONF_EXCLUSION_PATTERNS: list(DEFAULT_EXCLUSION_PATTERNS),
+    }
+    assert created.unique_id == f"{DOMAIN}-vt-new"
+    assert created.title == "Living Room"
+
+    again = await async_create_dedicated_entry(hass, "vt-new", "Other Title")
+    assert again.entry_id == created.entry_id
+
+
+async def test_remove_dedicated_entry_refuses_to_remove_the_last_entry(hass):
+    """Removing the sole entry would unload the whole plugin."""
+    await _add_entry(
+        hass, {CONF_TARGET_VTHERM: "vt-only", CONF_EXCLUSION_PATTERNS: ["low"]}
+    )
+
+    with pytest.raises(ConfigStoreError) as exc_info:
+        await async_remove_dedicated_entry(hass, "vt-only")
+
+    assert exc_info.value.code == ERR_LAST_CONFIG_ENTRY
+
+
+async def test_remove_dedicated_entry_removes_entry_when_another_exists(hass):
+    """Removing one dedicated entry leaves the other entry intact."""
+    first = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_TARGET_VTHERM: "vt-keep", CONF_EXCLUSION_PATTERNS: ["low"]},
+        title="vt-keep",
+        unique_id=f"{DOMAIN}-vt-keep",
+    )
+    first.add_to_hass(hass)
+    second = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_TARGET_VTHERM: "vt-drop", CONF_EXCLUSION_PATTERNS: ["low"]},
+        title="vt-drop",
+        unique_id=f"{DOMAIN}-vt-drop",
+    )
+    second.add_to_hass(hass)
+
+    removed = await async_remove_dedicated_entry(hass, "vt-drop")
+
+    assert removed is True
+    assert resolve_effective(hass, "vt-drop").scope == SCOPE_GLOBAL
+    assert resolve_effective(hass, "vt-drop").entry_id is None
+    assert resolve_effective(hass, "vt-keep").scope == SCOPE_DEDICATED
+

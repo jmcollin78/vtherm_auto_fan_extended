@@ -53,9 +53,16 @@ export const KIND_ENTITY = "entity";
 export const KIND_BOOLEAN = "boolean";
 export const KIND_TEXT_LIST = "text_list";
 
-/** The WebSocket commands, as in `const.WS_GET_CONFIG` and `const.WS_SAVE_CONFIG`. */
+/** The WebSocket commands, as in `const.WS_GET_CONFIG`, `WS_SAVE_CONFIG` and `WS_SET_SCOPE`. */
 export const WS_GET_CONFIG = `${COMPONENT_DOMAIN}/config/get`;
 export const WS_SAVE_CONFIG = `${COMPONENT_DOMAIN}/config/save`;
+export const WS_SET_SCOPE = `${COMPONENT_DOMAIN}/config/scope`;
+
+/** The provenance of the values in effect, as in `const.SCOPE_GLOBAL` and `SCOPE_DEDICATED`. */
+export const SCOPE_GLOBAL = "global";
+export const SCOPE_DEDICATED = "dedicated";
+
+export type Scope = typeof SCOPE_GLOBAL | typeof SCOPE_DEDICATED;
 
 /** Whether a field key is a per-`fan_mode` threshold. */
 export function isThresholdKey(key: string): boolean {

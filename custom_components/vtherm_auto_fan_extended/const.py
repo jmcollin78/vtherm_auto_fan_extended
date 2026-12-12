@@ -18,6 +18,9 @@ FEATURE_MANAGER_AUTO_FAN = "auto_fan"
 # VTherm core keys (mirrored here to keep the plugin decoupled from the core)
 # ---------------------------------------------------------------------------
 
+#: Domain of the Versatile Thermostat core integration.
+THERMOSTAT_DOMAIN = "versatile_thermostat"
+
 #: Key holding the thermostat type in a VTherm config entry.
 CONF_THERMOSTAT_TYPE = "thermostat_type"
 
@@ -223,6 +226,11 @@ DATA_UI_PLUGIN_URL = "ui_plugin_url"
 #: WebSocket commands served to the dashboard card.
 WS_GET_CONFIG = f"{DOMAIN}/config/get"
 WS_SAVE_CONFIG = f"{DOMAIN}/config/save"
+WS_SET_SCOPE = f"{DOMAIN}/config/scope"
+
+#: Provenance of the values a thermostat runs with.
+SCOPE_GLOBAL = "global"
+SCOPE_DEDICATED = "dedicated"
 
 #: Set while the WebSocket commands are registered, so setup stays idempotent.
 DATA_WEBSOCKET_REGISTERED = "websocket_registered"
@@ -230,6 +238,8 @@ DATA_WEBSOCKET_REGISTERED = "websocket_registered"
 #: Per-field error codes returned to the card. Stable: the frontend translates
 #: them, so they must not be reworded.
 ERR_INVALID_REGEX = "invalid_regex"
+ERR_NO_CONFIG_ENTRY = "no_config_entry"
+ERR_LAST_CONFIG_ENTRY = "last_config_entry"
 
 
 # ---------------------------------------------------------------------------

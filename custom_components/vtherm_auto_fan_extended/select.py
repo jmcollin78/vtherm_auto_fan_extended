@@ -86,8 +86,10 @@ class RestModeSelect(ManagerBoundEntity, RestoreEntity, SelectEntity):
         entity_bucket(self.hass, self._manager.vtherm_unique_id)["select"] = self
 
     async def async_will_remove_from_hass(self) -> None:
-        """Unregister from the manager."""
-        entity_bucket(self.hass, self._manager.vtherm_unique_id)["select"] = None
+        """Unregister from the manager, unless a newer select took the slot."""
+        bucket = entity_bucket(self.hass, self._manager.vtherm_unique_id)
+        if bucket.get("select") is self:
+            bucket["select"] = None
 
     async def async_select_option(self, option: str) -> None:
         """Update the rest mode and re-evaluate the auto fan."""

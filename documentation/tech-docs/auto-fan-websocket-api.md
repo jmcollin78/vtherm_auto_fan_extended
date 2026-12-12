@@ -1,9 +1,9 @@
-# API WebSocket de configuration — `config/get` et `config/save`
+# API WebSocket de configuration — `config/get`, `config/save` et `config/scope`
 
-Ce document décrit les deux commandes WebSocket que la carte de configuration du
-tableau de bord utilise pour lire et écrire les réglages de l'auto-fan :
-leurs schémas, la forme exacte de leurs réponses, la description des champs et
-le code d'erreur associé à chaque refus.
+Ce document décrit les trois commandes WebSocket que la carte de configuration du
+tableau de bord utilise pour lire, écrire et basculer la portée des réglages de
+l'auto-fan : leurs schémas, la forme exacte de leurs réponses, la description
+des champs et le code d'erreur associé à chaque refus.
 
 Il complète :
 
@@ -45,9 +45,10 @@ des constantes de `const.py`.
 ```python
 WS_GET_CONFIG = f"{DOMAIN}/config/get"    # vtherm_auto_fan_extended/config/get
 WS_SAVE_CONFIG = f"{DOMAIN}/config/save"  # vtherm_auto_fan_extended/config/save
+WS_SET_SCOPE = f"{DOMAIN}/config/scope"   # vtherm_auto_fan_extended/config/scope
 ```
 
-Les deux commandes sont enregistrées par `async_setup_commands`, appelé depuis
+Les trois commandes sont enregistrées par `async_setup_commands`, appelé depuis
 `async_setup` (setup YAML) **et** depuis `async_setup_entry` — le second appel
 couvre le cas où l'intégration est configurée après le démarrage.
 
@@ -104,6 +105,8 @@ cible inconnue n'est **pas** une erreur : elle est renvoyée telle quelle, avec
 ```python
 {
     "thermostat": ...,
+    "scope": "dedicated" | "global",
+    "can_revert": True | False,
     "entry_id": ...,
     "values": {...},
     "fields": [...],
@@ -113,6 +116,8 @@ cible inconnue n'est **pas** une erreur : elle est renvoyée telle quelle, avec
 | Clé | Type | Sens |
 | --- | --- | --- |
 | `thermostat` | `str` | La cible résolue ; `""` si aucune cible n'a pu être résolue |
+| `scope` | `"dedicated" \| "global"` | `"dedicated"` lorsqu'une entrée de configuration dédiée porte les réglages de ce thermostat ; `"global"` lorsqu'il utilise la configuration centrale par défaut |
+| `can_revert` | `bool` | `true` lorsque l'entrée dédiée peut être supprimée sans décharger toute l'intégration (au moins une autre entrée existe) |
 | `entry_id` | `str \| null` | L'entrée de configuration qui porte les réglages de ce thermostat, `null` si aucune |
 | `values` | `dict` | Les valeurs en vigueur, indexées par clé de champ |
 | `fields` | `list` | La description d'un contrôle par valeur |
@@ -229,7 +234,24 @@ seul texte, que la carte n'a nulle part où placer : elle ne peut pas dire
 *lisibilité* sous le champ fautif. Un refus est donc renvoyé comme un résultat
 normal, avec les codes par champ.
 
-Seule une requête **sans cible résoluble** est une erreur de transport.
+Seule une requête **sans entrée de configuration dédiée** (`no_config_entry`) est
+une erreur de transport.
+
+### 4.4 `vtherm_auto_fan_extended/config/scope`
+
+```python
+{
+    vol.Required("type"): WS_SET_SCOPE,
+    vol.Required("thermostat"): cv.string,
+    vol.Required("scope"): vol.In(["global", "dedicated"]),
+}
+```
+
+Crée (`scope: "dedicated"`) ou supprime (`scope: "global"`) l'entrée de
+configuration dédiée du thermostat ciblé et renvoie la nouvelle configuration
+effective (`_config_payload`). Le changement prend effet immédiatement sans
+passer par le brouillon de la carte. Supprimer l'unique entrée restante de
+l'intégration est refusé avec le code d'erreur `last_config_entry`.
 
 ### 4.3 Réponse d'un succès
 

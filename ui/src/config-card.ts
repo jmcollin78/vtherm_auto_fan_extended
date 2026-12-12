@@ -21,8 +21,8 @@ import type { TemplateResult } from "lit";
 import type { HaSelector } from "@vtherm/dashboard-sdk";
 
 import { AutoFanElement } from "./base.js";
-import { errorCodeOf, readConfig, saveConfig } from "./config-api.js";
-import type { ConfigPayload, FieldPayload, SavePayload } from "./config-api.js";
+import { errorCodeOf, readConfig, saveConfig, setScope } from "./config-api.js";
+import type { ConfigPayload, FieldPayload, SavePayload, Scope } from "./config-api.js";
 import { climateOf, stateOf } from "./entities.js";
 import { selectorFor } from "./fields.js";
 import {
@@ -35,6 +35,8 @@ import {
     GROUP_TITLES,
     GROUP_THRESHOLDS,
     KIND_NUMBER,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
     groupOf,
     isThresholdKey,
     rankOf,
@@ -285,7 +287,7 @@ export class AutoFanConfigCard extends AutoFanElement {
         }
         .pattern {
             display: flex;
-            align-items: flex-start;
+            align-items: center;
             gap: 4px;
             margin: 0 0 12px;
             min-width: 0;
@@ -293,6 +295,24 @@ export class AutoFanConfigCard extends AutoFanElement {
         .pattern ha-selector {
             flex: 1 1 auto;
             min-width: 0;
+        }
+        .pattern-remove {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex: 0 0 auto;
+            width: 32px;
+            height: 32px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            font-size: 1.25rem;
+            line-height: 1;
+            color: var(--secondary-text-color);
+        }
+        .pattern-remove:hover:not(:disabled) {
+            background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+            color: var(--primary-text-color);
         }
         .pattern-row-actions {
             margin: 0 0 12px;
@@ -323,6 +343,18 @@ export class AutoFanConfigCard extends AutoFanElement {
         .empty {
             margin: 0;
             color: var(--secondary-text-color);
+        }
+        .scope-text {
+            margin: 8px 0 4px;
+            color: var(--secondary-text-color);
+        }
+        .scope-hint {
+            margin: 0 0 8px;
+            color: var(--secondary-text-color);
+            font-size: 0.875rem;
+        }
+        .scope-actions {
+            margin: 8px 0 12px;
         }
         .card-actions {
             display: flex;
@@ -391,7 +423,8 @@ export class AutoFanConfigCard extends AutoFanElement {
             <ha-card>
                 <div class="card-content">
                     <h2>${t("config.title")}</h2>
-                    ${this._renderNotice()} ${this._renderGroups(payload)}
+                    ${this._renderScope(payload)} ${this._renderNotice()}
+                    ${this._renderGroups(payload)}
                 </div>
                 ${this._renderActions(payload)}
             </ha-card>
@@ -402,6 +435,14 @@ export class AutoFanConfigCard extends AutoFanElement {
 
     private get _target(): string | null {
         return this.thermostatId === "" ? null : this.thermostatId;
+    }
+
+    /** Whether the fields are read-only because no dedicated config entry owns them. */
+    private get _readOnly(): boolean {
+        if (this._payload === undefined) {
+            return true;
+        }
+        return this._payload.entry_id === null || this._payload.scope === SCOPE_GLOBAL;
     }
 
     private get _values(): Readonly<Record<string, unknown>> {
@@ -577,7 +618,65 @@ export class AutoFanConfigCard extends AutoFanElement {
         this.requestUpdate();
     }
 
+    private async _toggleScope(nextScope: Scope): Promise<void> {
+        const hass = this.hass;
+        const thermostat = this._payload?.thermostat ?? this._target;
+        if (hass === undefined || thermostat === null || this._busy) {
+            return;
+        }
+        this._busy = true;
+        this._notice = undefined;
+        this.requestUpdate();
+        try {
+            const payload = await setScope(hass, thermostat, nextScope);
+            this._apply(payload);
+        } catch (error) {
+            this._notice = {
+                kind: "error",
+                text: translateOr(`error.${errorCodeOf(error) ?? ""}`, "error.unknown"),
+            };
+        }
+        this._busy = false;
+        this.requestUpdate();
+    }
+
     // --------------------------------------------------------------- render
+
+    /** Tell where the values come from, and offer creating/removing a dedicated entry. */
+    private _renderScope(payload: ConfigPayload): TemplateResult {
+        const isGlobal = payload.entry_id === null || payload.scope === SCOPE_GLOBAL;
+        const explanation = t(
+            isGlobal ? "config.scope.global" : "config.scope.dedicated",
+        );
+        const canSwitch =
+            payload.thermostat !== null && (isGlobal || payload.can_revert === true);
+        const nextScope: Scope = isGlobal ? SCOPE_DEDICATED : SCOPE_GLOBAL;
+        return html`
+            <h3>${t("config.scope")}</h3>
+            <p class="scope-text">${explanation}</p>
+            ${isGlobal ? html`<p class="scope-hint">${t("config.readonly")}</p>` : nothing}
+            ${canSwitch
+                ? html`
+                      <div class="scope-actions">
+                          <button
+                              class=${isGlobal ? "primary scope-toggle" : "scope-toggle"}
+                              ?disabled=${this._busy}
+                              @click=${() => void this._toggleScope(nextScope)}
+                          >
+                              ${this._busy
+                                  ? t("config.scope.pending")
+                                  : t(
+                                        isGlobal
+                                            ? "config.scope.enable"
+                                            : "config.scope.disable",
+                                    )}
+                          </button>
+                      </div>
+                      <p class="scope-hint">${t("config.scope.immediate")}</p>
+                  `
+                : nothing}
+        `;
+    }
 
     private _renderLoadError(): TemplateResult {
         return html`
@@ -667,7 +766,10 @@ export class AutoFanConfigCard extends AutoFanElement {
                 ${shown.map((pattern, index) => this._renderPattern(pattern, index))}
             </div>
             <div class="pattern-row-actions">
-                <button @click=${() => this._onPatternAdded()}>
+                <button
+                    ?disabled=${this._readOnly || this._busy}
+                    @click=${() => this._onPatternAdded()}
+                >
                     ${t("config.action.add_pattern")}
                 </button>
             </div>
@@ -687,13 +789,20 @@ export class AutoFanConfigCard extends AutoFanElement {
                     .selector=${PATTERN_SELECTOR}
                     .value=${pattern}
                     .label=${t("config.pattern.label", { index: index + 1 })}
-                    .disabled=${this._busy}
+                    .disabled=${this._readOnly || this._busy}
                     .required=${false}
                     @value-changed=${(event: CustomEvent<{ value: unknown }>) =>
                         this._onPatternChanged(index, event.detail.value)}
                 ></ha-selector>
-                <button @click=${() => this._onPatternRemoved(index)}>
-                    ${t("config.action.remove_pattern")}
+                <button
+                    type="button"
+                    class="pattern-remove"
+                    aria-label=${t("config.action.remove_pattern")}
+                    title=${t("config.action.remove_pattern")}
+                    ?disabled=${this._readOnly || this._busy}
+                    @click=${() => this._onPatternRemoved(index)}
+                >
+                    ×
                 </button>
             </div>
         `;
@@ -760,7 +869,7 @@ export class AutoFanConfigCard extends AutoFanElement {
                     .selector=${selectorFor(field)}
                     .value=${value}
                     .label=${labelOf(field)}
-                    .disabled=${this._busy}
+                    .disabled=${this._readOnly || this._busy}
                     .required=${false}
                     @value-changed=${(event: CustomEvent<{ value: unknown }>) =>
                         this._onFieldChanged(field, event.detail.value)}
@@ -816,7 +925,8 @@ export class AutoFanConfigCard extends AutoFanElement {
      * only place that says whether the draft has been written.
      */
     private _renderActions(payload: ConfigPayload): TemplateResult {
-        const canSave = this._dirty && !this._busy && payload.thermostat !== null;
+        const canSave =
+            this._dirty && !this._busy && !this._readOnly && payload.thermostat !== null;
         return html`
             <div class="card-actions">
                 ${this._dirty
@@ -824,7 +934,7 @@ export class AutoFanConfigCard extends AutoFanElement {
                     : nothing}
                 <button
                     class="discard"
-                    ?disabled=${!this._dirty || this._busy}
+                    ?disabled=${!this._dirty || this._busy || this._readOnly}
                     @click=${() => this._discard()}
                 >
                     ${t("config.action.discard")}
