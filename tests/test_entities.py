@@ -9,7 +9,11 @@ from custom_components.vtherm_auto_fan_extended.const import (
     PLATFORM_SWITCH,
 )
 from custom_components.vtherm_auto_fan_extended.manager import AutoFanFeatureManager
-from custom_components.vtherm_auto_fan_extended.registry import add_entities_registry
+from custom_components.vtherm_auto_fan_extended.registry import (
+    add_entities_registry,
+    entities_registry,
+    entity_bucket,
+)
 
 
 class FakeUnits:
@@ -407,3 +411,49 @@ async def test_fahrenheit_path_end_to_end() -> None:
     section = manager._section()  # noqa: SLF001
     assert section["effective_hysteresis"] == 0.4
     assert section["effective_min_delay"] == 1
+
+
+def _publish(hass: FakeHass, uid: str, adders) -> list:
+    number_adder, select_adder, switch_adder, sensor_adder = adders
+    bucket = entity_bucket(hass, uid)
+    for entity in _thresholds(number_adder.entities):
+        bucket["numbers"][entity._fan_mode] = entity  # noqa: SLF001
+    settings = _settings_by_name(number_adder.entities)
+    bucket["hysteresis"] = settings["Auto fan hysteresis"]
+    bucket["min_delay"] = settings["Auto fan minimum delay"]
+    (bucket["select"],) = select_adder.entities
+    (bucket["switch"],) = switch_adder.entities
+    (bucket["sensor"],) = sensor_adder.entities
+    return [entity for adder in adders for entity in adder.entities]
+
+
+def test_reloaded_vtherm_adopts_the_live_entities() -> None:
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    adders = _register(hass, runtime.unique_id)
+    AutoFanFeatureManager(runtime, hass).ensure_entities()
+    live = _publish(hass, runtime.unique_id, adders)
+
+    reloaded = AutoFanFeatureManager(FakeRuntime(hass, ["low", "high", "off"]), hass)
+    reloaded.ensure_entities()
+
+    assert [entity for adder in adders for entity in adder.entities] == live
+    assert all(entity._manager is reloaded for entity in live)  # noqa: SLF001
+
+
+def test_entities_removed_with_the_plugin_are_created_again() -> None:
+    hass = FakeHass()
+    runtime = FakeRuntime(hass, ["low", "high", "off"])
+    adders = _register(hass, runtime.unique_id)
+    AutoFanFeatureManager(runtime, hass).ensure_entities()
+    removed = _publish(hass, runtime.unique_id, adders)
+    entities_registry(hass).pop(runtime.unique_id)
+
+    reloaded = AutoFanFeatureManager(FakeRuntime(hass, ["low", "high", "off"]), hass)
+    reloaded.ensure_entities()
+
+    created = [
+        entity for adder in adders for entity in adder.entities if entity not in removed
+    ]
+    assert len(created) == len(removed)
+    assert all(entity._manager is reloaded for entity in created)  # noqa: SLF001

@@ -40,7 +40,12 @@ from .const import (
     THRESHOLD_STEP,
 )
 from .manager import AutoFanFeatureManager
-from .registry import add_entities_registry, entity_bucket, get_manager
+from .registry import (
+    ManagerBoundEntity,
+    add_entities_registry,
+    entity_bucket,
+    get_manager,
+)
 
 _LOGGER = get_vtherm_logger(__name__)
 
@@ -64,7 +69,7 @@ async def async_setup_entry(
         manager.ensure_entities()
 
 
-class ThresholdNumber(RestoreNumber):
+class ThresholdNumber(ManagerBoundEntity, RestoreNumber):
     """Temperature-gap threshold for a single fan_mode."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -118,7 +123,7 @@ class ThresholdNumber(RestoreNumber):
         await self._manager.on_config_changed()
 
 
-class AutoFanHysteresisNumber(RestoreNumber):
+class AutoFanHysteresisNumber(ManagerBoundEntity, RestoreNumber):
     """Release-only hysteresis band applied to the auto fan selection."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -167,7 +172,7 @@ class AutoFanHysteresisNumber(RestoreNumber):
         await self._manager.on_config_changed()
 
 
-class AutoFanMinDelayNumber(RestoreNumber):
+class AutoFanMinDelayNumber(ManagerBoundEntity, RestoreNumber):
     """Minimum delay between two auto fan fan_mode changes."""
 
     _attr_entity_category = EntityCategory.CONFIG

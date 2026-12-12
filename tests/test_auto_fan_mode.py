@@ -13,7 +13,11 @@ import pytest
 from custom_components.vtherm_auto_fan_extended import manager as manager_module
 from custom_components.vtherm_auto_fan_extended.const import ATTR_AUTO_FAN_SECTION
 from custom_components.vtherm_auto_fan_extended.manager import AutoFanFeatureManager
-from custom_components.vtherm_auto_fan_extended.registry import entity_bucket, managers
+from custom_components.vtherm_auto_fan_extended.registry import (
+    ManagerBoundEntity,
+    entity_bucket,
+    managers,
+)
 from custom_components.vtherm_auto_fan_extended.selection import select_fan_mode
 
 EPOCH = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -45,7 +49,7 @@ class FakeHass:
         self.config = FakeConfig(temperature_unit)
 
 
-class FakeNumber:
+class FakeNumber(ManagerBoundEntity):
     """Fake threshold number entity."""
 
     def __init__(self, native_value: float) -> None:
@@ -53,7 +57,7 @@ class FakeNumber:
         self.native_value = native_value
 
 
-class FakeSelect:
+class FakeSelect(ManagerBoundEntity):
     """Fake rest-mode select entity."""
 
     def __init__(self, current_option: str) -> None:
@@ -61,7 +65,7 @@ class FakeSelect:
         self.current_option = current_option
 
 
-class FakeSwitch:
+class FakeSwitch(ManagerBoundEntity):
     """Fake enable switch entity."""
 
     def __init__(self, is_on: bool = True) -> None:
@@ -69,7 +73,7 @@ class FakeSwitch:
         self.is_on = is_on
 
 
-class FakeSensor:
+class FakeSensor(ManagerBoundEntity):
     """Fake current-fan-mode sensor recording every pushed mode."""
 
     def __init__(self) -> None:

@@ -524,6 +524,7 @@ class AutoFanFeatureManager:
         patterns.
         """
         self._refresh_exclusion_patterns()
+        self._adopt_live_entities()
 
         registry = add_entities_registry(self._hass).get(self._vtherm.unique_id)
         if not registry:
@@ -551,6 +552,29 @@ class AutoFanFeatureManager:
         select_cb = registry.get(PLATFORM_SELECT)
         if select_cb is not None and not self._rest_select_created:
             self._create_rest_select(fan_modes, select_cb)
+
+    def _adopt_live_entities(self) -> None:
+        bucket = self._bucket()
+        self._switch_created = self._switch_created or self._adopt(bucket.get("switch"))
+        self._sensor_created = self._sensor_created or self._adopt(bucket.get("sensor"))
+        self._rest_select_created = self._rest_select_created or self._adopt(
+            bucket.get("select")
+        )
+        self._hysteresis_created = self._hysteresis_created or self._adopt(
+            bucket.get("hysteresis")
+        )
+        self._min_delay_created = self._min_delay_created or self._adopt(
+            bucket.get("min_delay")
+        )
+        for fan_mode, entity in bucket["numbers"].items():
+            if fan_mode not in self._created_number_fan_modes and self._adopt(entity):
+                self._created_number_fan_modes.add(fan_mode)
+
+    def _adopt(self, entity) -> bool:
+        if entity is None:
+            return False
+        entity.bind_manager(self)
+        return True
 
     def _create_settings_numbers(self, add_entities) -> None:
         """Create the hysteresis and minimum-delay ``number`` entities.

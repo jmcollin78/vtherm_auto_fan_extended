@@ -25,7 +25,12 @@ from .const import (
     PLATFORM_SWITCH,
 )
 from .manager import AutoFanFeatureManager
-from .registry import add_entities_registry, entity_bucket, get_manager
+from .registry import (
+    ManagerBoundEntity,
+    add_entities_registry,
+    entity_bucket,
+    get_manager,
+)
 
 _LOGGER = get_vtherm_logger(__name__)
 
@@ -49,7 +54,7 @@ async def async_setup_entry(
         manager.ensure_entities()
 
 
-class AutoFanEnableSwitch(RestoreEntity, SwitchEntity):
+class AutoFanEnableSwitch(ManagerBoundEntity, RestoreEntity, SwitchEntity):
     """Enable/disable the auto fan feature."""
 
     _attr_entity_category = EntityCategory.CONFIG
