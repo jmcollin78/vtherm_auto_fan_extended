@@ -12,44 +12,18 @@ its section is dated and moved here from `[Unreleased]`.
 
 ## [Unreleased]
 
-### Changed
-
-- **The three settings of the first row now start at the same height.** Home
-  Assistant places a selector's label differently per selector: an entity picker
-  draws a `<label>` above its box, while a number in `box` mode floats it inside
-  a control that is one label shorter — so the two number boxes of `Hysteresis`
-  and `Minimum delay` began above the entity box beside them. The card now draws
-  that leading line itself for those two fields, with the very text Home
-  Assistant uses for their label — same wording, same case, no upper-casing and
-  no letter-spacing — and with the metrics of Home Assistant's own label, so the
-  three cells line up. Nothing is named twice: the entity picker keeps drawing
-  its own label, and the placeholder of each number box is unchanged. The
-  thresholds are left alone, since their grid hides every label the same way.
-
-### Fixed
-
-- **A saved setting is no longer reported as stored when nothing could hold
-  it.** The `config/save` command now answers `saved: false` with a
-  `not_applied` code per field when the batch named a setting whose control does
-  not exist for that thermostat, instead of a blanket success that reverted on
-  the next read. The card shows `This setting has no control to be applied to
-  yet.` under the field and keeps what was typed.
-- **Saving a configuration reloads the right VTherm again.** The reload now
-  joins the target `unique_id` to its VTherm config entry through the entity
-  registry: the previous comparison of `entry.unique_id` never matched, so a
-  save updated the entry but the thermostat kept the old configuration and every
-  value appeared to be lost.
-- **A reloaded plugin entry recreates its entities.** The feature manager is
-  owned by the VTherm and outlives a reload of the plugin config entry, so the
-  unload now clears its created flags, empties its entity bucket in place and
-  drops the `async_add_entities` callbacks of the unloaded platforms. Without
-  that reset the entities were never recreated and a save had no control left
-  to write into.
-
-## [1.2.0-beta1] — 2026-12-09
+## [1.2.0-beta1] — 2026-12-12
 
 ### Added
 
+- **Dedicated vs. central configuration scope on the dashboard card.** When an
+  `over_climate` VTherm has no dedicated Auto Fan `ConfigEntry`, the card now
+  states that it uses the central configuration, renders all fields read-only,
+  and offers a button to personalise the thermostat immediately (creating its
+  dedicated `ConfigEntry` via the new `vtherm_auto_fan_extended/config/scope`
+  WebSocket command). When another entry exists, a dedicated thermostat can also
+  revert to the central configuration; removing the sole remaining entry is
+  refused with `last_config_entry`.
 - **Optional fan-mode source entity.** A climate may keep its fan speeds in a
   separate `select` entity instead of publishing `fan_modes`, which until now
   locked the auto fan out of it. A new optional `Fan-mode source entity` setting
@@ -98,12 +72,12 @@ its section is dated and moved here from `[Unreleased]`.
   `Hysteresis` and `Minimum delay` keep sharing the first row, and the exclusion
   patterns take a full-width row of their own below them instead of being the
   last cell of the same grid. Each pattern is now an input block of its own,
-  three blocks per line, with a delete action per block and an action that
-  appends an empty one; the setting is still a list of strings and the payload
-  it sends is unchanged — blank blocks are dropped and an emptied list is saved
-  as `[]`, so clearing every pattern stays possible. The patterns used to share
-  one multi-line control, which grew with the list and left the settings beside
-  it floating.
+  three blocks per line, with a compact cross (`×`) delete button per block and
+  an action that appends an empty one; the setting is still a list of strings
+  and the payload it sends is unchanged — blank blocks are dropped and an
+  emptied list is saved as `[]`, so clearing every pattern stays possible. The
+  patterns used to share one multi-line control, which grew with the list and
+  left the settings beside it floating.
 - **The card says when the fan modes it shows are still the saved ones.** The
   per-`fan_mode` thresholds and the rest-mode list are reconciled from the saved
   configuration, so changing `Fan-mode source entity` cannot refresh them before
@@ -129,6 +103,31 @@ its section is dated and moved here from `[Unreleased]`.
 
 ### Fixed
 
+- **Live entities are rebound when the target VTherm is reloaded (#11, fixes
+  #6).** Reloading a VTherm config entry creates a new `AutoFanFeatureManager`;
+  `ensure_entities()` now adopts and rebinds the live entities already in
+  `entity_bucket()` instead of trying to recreate them with duplicate unique
+  IDs.
+- **Saving without a dedicated config entry is refused explicitly.** Calling
+  `config/save` for a thermostat that has no dedicated `ConfigEntry` now returns
+  a `no_config_entry` error instead of silently discarding entry-level settings.
+- **A saved setting is no longer reported as stored when nothing could hold
+  it.** The `config/save` command now answers `saved: false` with a
+  `not_applied` code per field when the batch named a setting whose control does
+  not exist for that thermostat, instead of a blanket success that reverted on
+  the next read. The card shows `This setting has no control to be applied to
+  yet.` under the field and keeps what was typed.
+- **Saving a configuration reloads the right VTherm again.** The reload now
+  joins the target `unique_id` to its VTherm config entry through the entity
+  registry: the previous comparison of `entry.unique_id` never matched, so a
+  save updated the entry but the thermostat kept the old configuration and every
+  value appeared to be lost.
+- **A reloaded plugin entry recreates its entities cleanly.** The feature
+  manager is owned by the VTherm and outlives a reload of the plugin config
+  entry, so the unload now clears its created flags, empties its entity bucket
+  in place and drops the `async_add_entities` callbacks of the unloaded
+  platforms. Entity removal also checks slot ownership before clearing
+  `entity_bucket` so a deferred removal cannot wipe out a newer entity.
 - **No configuration field is drawn as required.** The card left the `required`
   flag of Home Assistant's selector unbound, and that control defaults it to on,
   so every field carried a required marker and the entity picker hid its clear
