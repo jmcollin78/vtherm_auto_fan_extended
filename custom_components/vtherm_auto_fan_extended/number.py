@@ -111,10 +111,10 @@ class ThresholdNumber(ManagerBoundEntity, RestoreNumber):
         ] = self
 
     async def async_will_remove_from_hass(self) -> None:
-        """Unregister from the manager."""
-        entity_bucket(self.hass, self._manager.vtherm_unique_id)["numbers"].pop(
-            self._fan_mode, None
-        )
+        """Unregister from the manager, unless a newer number took the slot."""
+        bucket = entity_bucket(self.hass, self._manager.vtherm_unique_id)["numbers"]
+        if bucket.get(self._fan_mode) is self:
+            del bucket[self._fan_mode]
 
     async def async_set_native_value(self, value: float) -> None:
         """Update the threshold and re-evaluate the auto fan."""

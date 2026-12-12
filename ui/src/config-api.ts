@@ -9,7 +9,10 @@
 
 import type { Hass } from "@vtherm/dashboard-sdk";
 
-import { WS_GET_CONFIG, WS_SAVE_CONFIG } from "./keys.js";
+import { WS_GET_CONFIG, WS_SAVE_CONFIG, WS_SET_SCOPE } from "./keys.js";
+import type { Scope } from "./keys.js";
+
+export type { Scope };
 
 /** One editable field, as the integration describes it. The card draws the bounds it is given. */
 export interface FieldPayload {
@@ -27,12 +30,24 @@ export interface FieldPayload {
     readonly unit?: string;
     /** The accepted values, for a `select`. */
     readonly options?: readonly string[];
+    /**
+     * The domains an entity field accepts, for a `entity`.
+     *
+     * The shape is the `EntityFilter` of the SDK, so it is handed to
+     * `selectorOf` unchanged: an absent key means every domain, and an empty
+     * list means none.
+     */
+    readonly domains?: readonly string[];
 }
 
 /** The configuration in effect, with the description of its fields. */
 export interface ConfigPayload {
     /** The target thermostat, or `null` when none is configured. */
     readonly thermostat: string | null;
+    /** Whether a dedicated entry owns the settings or the central defaults apply. */
+    readonly scope?: Scope;
+    /** Whether removing the dedicated entry would leave the integration loaded. */
+    readonly can_revert?: boolean;
     /** The identifier of the configuration entry of the target, or `null`. */
     readonly entry_id: string | null;
     /** The values in effect, by key. */
@@ -76,6 +91,24 @@ export async function saveConfig(
         type: WS_SAVE_CONFIG,
         thermostat,
         values,
+    });
+}
+
+/**
+ * Switch a thermostat between the central defaults and a dedicated entry.
+ *
+ * The change takes effect immediately — it creates or removes a Home Assistant
+ * config entry, so it is not part of the local draft.
+ */
+export async function setScope(
+    hass: Hass,
+    thermostat: string,
+    scope: Scope,
+): Promise<ConfigPayload> {
+    return hass.callWS<ConfigPayload>({
+        type: WS_SET_SCOPE,
+        thermostat,
+        scope,
     });
 }
 

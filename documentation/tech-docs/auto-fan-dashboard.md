@@ -25,7 +25,7 @@ L'intégration expose trois choses au tableau de bord :
 | --- | --- | --- |
 | Section d'attribut `auto_fan` | Ce que l'auto-fan a décidé, publié sur le thermostat | Python → tableau de bord |
 | Widget `auto_fan.widget.overview` | Vue en lecture seule de cette section | Aucune écriture |
-| Carte `auto_fan.config.auto_fan` | Édition des seuils, du mode de repos, de l'activation et des exclusions | Tableau de bord → Python, via WebSocket |
+| Carte `auto_fan.config.auto_fan` | Édition des seuils, du mode de repos, de l'activation, de l'entité source des modes (`select` ou `input_select`) et des exclusions | Tableau de bord → Python, via WebSocket |
 
 Le bundle JavaScript est **livré compilé** avec l'intégration, dans
 `custom_components/vtherm_auto_fan_extended/www/vtherm-auto-fan-extended.js`.
@@ -113,11 +113,11 @@ def bundle_url(version: str) -> str:
 ```
 
 La version vient de `manifest.json` (`manifest_version()` lit la clé
-`version`, avec `"0"` en repli). Avec la version courante `1.1.0`, l'URL
-déclarée est donc :
+`version`, avec `"0"` en repli). Avec la version courante `1.2.0-beta1`,
+l'URL déclarée est donc :
 
 ```
-/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=1.1.0
+/vtherm_auto_fan_extended_static/vtherm-auto-fan-extended.js?v=1.2.0-beta1
 ```
 
 Le paramètre `?v=` sert uniquement à casser le cache du navigateur : une
@@ -223,7 +223,7 @@ l'auto-fan n'affiche ni widget ni carte.
 ATTR_AUTO_FAN_SECTION = "auto_fan"
 ```
 
-La section contient toujours les douze mêmes clés, même avant la première
+La section contient toujours les quatorze mêmes clés, même avant la première
 évaluation — un consommateur peut donc distinguer « valeur inconnue » (`None`)
 de « clé absente » :
 
@@ -237,6 +237,8 @@ de « clé absente » :
 | `sent_fan_mode` | `str \| None` | Le `fan_mode` effectivement envoyé au climate sous-jacent |
 | `rest_mode` | `str \| None` | Le mode de repos appliqué quand aucun seuil n'est atteint |
 | `thresholds` | `dict[str, float \| None]` | Un seuil par `fan_mode` disponible |
+| `fan_mode_source` | `str \| None` | L'entité qui a fourni la liste des `fan_mode` ; `None` avant la première résolution |
+| `fan_mode_destination` | `str \| None` | L'entité où le mode choisi part ; l'`entity_id` du thermostat avant la première résolution |
 | `effective_hysteresis` | `float` | L'hystérésis effectivement appliquée, dans l'unité du thermostat |
 | `effective_min_delay` | `int \| float` | Le délai minimum effectivement appliqué, en minutes |
 | `withheld_fan_mode` | `str \| None` | Le `fan_mode` que le délai retient, `None` si rien n'est retenu |
@@ -246,6 +248,17 @@ de « clé absente » :
 un `fan_mode` dont l'entité `number` n'existe pas encore : la valeur est alors
 `None`. `None` signifie « inconnu » et n'active **jamais** le mode ; `0`
 signifie « inactif » et est une valeur parfaitement valide.
+
+`fan_mode_source` et `fan_mode_destination` désignent les deux bouts du même
+flux : l'entité d'où la liste est lue et celle où le mode choisi part. Ils
+nomment donc **la même entité** aujourd'hui — l'entité `select` ou `input_select`
+déclarée quand elle est utilisable, le climate sous-jacent sinon — mais ils sont
+publiés séparément pour qu'un futur découplage reste un changement local. Leur
+seule différence observable est leur valeur avant la première résolution : `fan_mode_source` vaut
+`None` (rien n'a encore été lu) tandis que `fan_mode_destination` vaut déjà
+l'`entity_id` du thermostat, la cible d'écriture par défaut. Un
+`fan_mode_source` à `None` veut donc dire « pas encore évalué », jamais « aucune
+source ».
 
 `effective_hysteresis` et `effective_min_delay` sont des **valeurs**, pas des
 indicateurs : `0` veut dire « réglage neutralisé » et s'affiche comme `0`. Les
@@ -450,10 +463,168 @@ lecture — avec son bouton **Retry** — et carte chargée. `ha-card` peut ne p
 être défini dans l'environnement : Lit rend alors ses enfants et seule la
 surface manque.
 
-### 5.4 Les champs
+Les champs se placent dans une grille qui s'adapte à la largeur reçue :
+
+| Élément | Déclaration |
+| --- | --- |
+| `.fields` | `display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); column-gap: 16px; align-items: start` |
+| `.field` | `display: block; margin: 0 0 12px; min-width: 0` |
+| `.field-title` | `display: block; margin: 0 0 8px` — le libellé qu'un contrôle ne dessine pas lui-même (voir 5.4) |
+
+`auto-fill` crée autant de colonnes de 300 px au moins que la carte en contient :
+sous le plafond de 1240 px, cela fait **trois champs par ligne**, et une seule
+colonne sur un écran étroit, le `min(300px, 100%)` empêchant alors toute colonne
+de déborder. Le `min-width: 0` du champ est ce qui rend la grille maîtresse de la
+largeur : un élément de grille vaut par défaut `min-width: auto`, donc au moins
+la largeur intrinsèque de son contenu, et le contrôle d'un champ large
+étirerait sinon la colonne au lieu d'y tenir.
+
+Aucun champ ne réclame la ligne entière : le modificateur `.field.wide`
+(`grid-column: 1 / -1`) a été retiré en 1.2.0, et `min-width: 0` suffit à ce que
+chaque champ tienne dans sa colonne. Le champ garde la largeur de sa colonne et
+non l'inverse : c'est la grille qui décide, le contrôle qui s'y adapte.
+
+### 5.4 Les deux rangées de « Settings »
+
+Le groupe général ne se dessine pas dans la grille des champs. Il pose deux
+rangées : les trois réglages d'une ligne sur la première, les motifs d'exclusion
+sur la seconde, en pleine largeur. `ui/src/keys.ts` porte pour cela un
+quatrième groupe, `group.exclusions`, que `groupOf()` rend pour la seule clé
+`exclusion_patterns` — listée dans `LIST_KEYS` — et que `GROUP_TITLES` ne nomme
+pas : la rangée des motifs n'a donc aucun titre, elle continue « Settings ».
+
+| Rangée | Contenu | Rendu |
+| --- | --- | --- |
+| 1 | `fan_mode_select_entity`, `hysteresis`, `min_delay` | Grille `.fields`, une ligne |
+| 2 | `exclusion_patterns` | `.pattern-row`, un bloc par motif, trois par ligne |
+
+Les trois réglages restent dans la grille `.fields` décrite en 5.3, qui n'en
+place que trois par ligne : ils occupent donc la première rangée, dans l'ordre
+servi. `_renderGroup()` intercepte le groupe des exclusions avant de dessiner un
+champ et appelle `_renderPatterns()`, qui pose la seconde rangée : elle est
+pleine largeur et n'est pas soumise au `auto-fill` de 300 px.
+
+#### Un seul nom par champ, avec la ligne de tête que le contrôle ne dessine pas
+
+Chaque champ porte le libellé du contrôle, et rien d'autre. `_renderField()`
+transmet `.label` à `ha-selector` — `config.field.*` pour les réglages,
+`config.threshold.label` pour les seuils — et c'est Home Assistant qui nomme le
+champ, avec sa casse et sa typographie. La carte ne réécrit jamais ce libellé :
+un champ porte **un seul** nom, celui du catalogue de traductions.
+
+`ha-selector` ne place pourtant pas ce libellé au même endroit selon le
+sélecteur qu'il porte, ce qui désaligne une rangée mixte :
+
+| Sélecteur | Où va le libellé |
+| --- | --- |
+| Entité (`ha-entity-picker`) | `<label>` **au-dessus** de la boîte |
+| Nombre en mode `box` | **dans** la boîte, flottant dans le `ha-input` |
+| Booléen (interrupteur) | dans la ligne de l'interrupteur, en flux |
+| Choix (chips ou `ha-select`) | au-dessus, ou dans le contrôle |
+
+Sur la première rangée des réglages, le sélecteur d'entité et les deux nombres
+`box` cohabitent : sans rien faire, les deux boîtes numériques commencent une
+hauteur de libellé plus haut que la boîte du sélecteur. `titleOf()` rend donc le
+libellé à dessiner **au-dessus** du contrôle pour ces deux champs seulement, et
+`_renderField()` le dessine en `<span class="field-title">` ; les autres
+contrôles dessinent le leur et n'en reçoivent pas. Le texte est celui de
+`labelOf()` : même formulation, même casse, aucun doublon.
+
+```ts
+function titleOf(field: FieldPayload): string | undefined {
+    const boxed = field.kind === KIND_NUMBER && groupOf(field.key) === GROUP_GENERAL;
+    return boxed ? labelOf(field) : undefined;
+}
+```
+
+Le `.field-title` n'est pas un `<h3>` : un champ n'est pas une section du
+document, et les seuls titres de la carte restent les trois en-têtes de groupe.
+Sa règle reprend les métriques du `<label>` de Home Assistant — `display: block;
+margin: 0 0 8px` — sans `text-transform`, sans `letter-spacing` et sans
+`font-size` : le titre hérite de la typographie du corps de la carte, comme le
+libellé qu'il remplace, et les trois cellules de la rangée démarrent à la même
+hauteur.
+
+Les seuils sont eux aussi des nombres `box`, et ils sont **exclus** du titre : ils
+remplissent une grille où chaque cellule cache son libellé de la même façon, donc
+aucune n'est désalignée par rapport à ses voisines. La condition porte sur
+`GROUP_GENERAL`, ce qui réserve la ligne de tête à la rangée des réglages.
+
+| Élément | Rôle |
+| --- | --- |
+| `labelOf()` (`ui/src/config-card.ts`) | Rend le libellé d'un champ : `config.threshold.label` pour un seuil, `config.field.<clé>` sinon |
+| `titleOf()` | Rend ce même libellé pour un nombre `box` de `group.general`, `undefined` ailleurs |
+| `_renderField()` | Dessine `.field-title` quand `titleOf()` en rend un, et passe toujours le libellé à `ha-selector` par `.label` |
+| `.field` | La cellule : `display: block; margin: 0 0 12px; min-width: 0` |
+| `.field-title` | `display: block; margin: 0 0 8px` — les métriques du `<label>` de Home Assistant |
+
+`config-card.test.ts` garde la décision : deux `.field-title` exactement, ceux de
+`hysteresis` et de `min_delay`, chacun en première position de son `.field` et
+avec le texte du libellé ; aucun pour le sélecteur d'entité ni pour un seuil ; les
+trois contrôles de la première rangée portent leurs trois libellés, et
+`headingsOf()` rend toujours exactement `Control`, `Thresholds` et `Settings`.
+
+Les motifs d'exclusion sont une liste de chaînes, et le SDK du tableau de bord
+n'a pas de type de champ pour « une entrée par valeur » : `text_list` se rend en
+**un** contrôle à plusieurs lignes, large et haut, qui occupait toute sa
+colonne — c'était le défaut de mise en forme corrigé ici. La carte dessine donc
+elle-même un bloc par motif, avec `ha-selector` en mode `text` simple :
+
+| Élément | Déclaration |
+| --- | --- |
+| `.pattern-row` | `display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); column-gap: 16px; align-items: start; margin: 12px 0 0` |
+| `.pattern` | `display: flex; gap: 4px` |
+| `.pattern ha-selector` | `flex: 1 1 auto; min-width: 0` |
+| `.pattern-row-actions` | `margin: 0 0 12px` |
+
+Le `auto-fit` de 240 px donne **trois blocs par ligne** sous le plafond de
+1240 px et se réduit à deux puis à un sur une carte étroite. Chaque bloc porte
+son bouton de suppression, et la rangée se termine par une action d'ajout.
+
+Le brouillon garde la liste telle quelle, index par index : éditer un bloc
+réécrit son rang, supprimer un bloc retire son rang, ajouter un bloc en pousse un
+vide. Une liste vide dessine tout de même **un** bloc, sinon la rangée
+disparaîtrait et l'action d'ajout avec elle. À l'enregistrement, les blocs vides
+sont écartés (`savedPatternsOf`) et l'ordre des autres est conservé : une liste
+vide envoie `[]`, la clé restant **présente**, et non absente. La comptabilité
+« modifié » passe par les mêmes `coerce` et `sameValue` que les autres champs :
+un bloc laissé vide n'est pas une modification.
+
+### 5.5 L'entité source changée
+
+Les seuils que la carte propose viennent de la **configuration enregistrée**,
+jamais du brouillon : `config/get` sert un champ `threshold.<fan_mode>` par mode
+que `resolve_fan_mode_source()` a retenu, entités de seuil déjà créées à
+l'appui. Changer l'entité source dans le formulaire ne peut donc pas faire
+apparaître les nouveaux modes avant l'enregistrement, et la carte ne le laisse
+pas croire. Tant que le brouillon diffère de la valeur enregistrée, elle ajoute
+sous le champ deux paragraphes `.notice.info` :
+
+| Paragraphe | Texte |
+| --- | --- |
+| `config.notice.save_to_apply` | « Enregistrez pour actualiser les modes de ventilation. D'ici là, les réglages ci-dessous décrivent toujours la configuration enregistrée. » |
+| `config.notice.draft_modes` | « Ce choix propose : {modes}. » |
+
+Le premier est le message d'attente : il dit pourquoi la liste des seuils ne
+bouge pas encore. Le second est une indication **en lecture seule** des modes que
+l'entité du brouillon offre, pour que le choix se juge sans enregistrer. Elle
+suit `resolve_fan_mode_source()` : les `options` de l'entité déclarée, à
+condition qu'elle existe et que son état ne soit ni `unavailable` ni `unknown` ;
+sinon les `fan_modes` du climate de l'entrée ; en dernier recours les modes
+enregistrés, servis avec le champ `rest_mode`. L'indication ne propose donc
+jamais une liste vide, et n'ajoute **aucun** champ : les seuils dessinés restent
+ceux de la configuration enregistrée.
+
+Les deux paragraphes disparaissent dès que le brouillon rejoint la valeur
+enregistrée, c'est-à-dire après **Save** — la réponse remplace les valeurs en
+vigueur — comme après **Discard**. La comparaison porte sur l'identifiant
+d'entité normalisé (`sourceEntityOf`) : `""`, `null` et une clé absente valent
+tous « aucune entité », comme le fait `_stored_select_entity()` côté Python.
+
+### 5.6 Les champs
 
 La carte ne code aucune borne : elle reçoit la description de chaque champ
-(`key`, `kind`, `min`, `max`, `step`, `unit`, `options`) du message
+(`key`, `kind`, `min`, `max`, `step`, `unit`, `options`, `domains`) du message
 `config/get` et la traduit en définition de champ. Une borne changée en Python
 atteint donc la carte **sans reconstruire le bundle**. Une seule borne dépend de
 l'unité du thermostat, et elle est calculée côté Python par
@@ -462,20 +633,34 @@ l'unité du thermostat, et elle est calculée côté Python par
 (`3.6`) sinon. Le maximum d'un seuil est `THRESHOLD_MAX` quelle que soit
 l'unité, et le délai minimum n'a pas d'unité de température du tout.
 
-Le regroupement en trois sections est fait côté carte :
+Le regroupement en quatre sections est fait côté carte :
 
 | Groupe | Contenu | Rendu |
 | --- | --- | --- |
 | `config.group.control` | `enabled`, `rest_mode` | En premier |
 | `config.group.thresholds` | Un champ par `threshold.<fan_mode>` | Après les entités |
-| `config.group.general` | `exclusion_patterns`, `hysteresis`, `min_delay` | En dernier |
+| `config.group.general` | `fan_mode_select_entity`, `hysteresis`, `min_delay` | Après les seuils, première rangée |
+| `config.group.exclusions` | `exclusion_patterns` | En dernier, seconde rangée |
 
-Les deux nouveaux réglages tombent dans « Settings » sans que `ui/src/keys.ts`
-ait à les y placer : ils ne figurent ni dans `CONTROL_KEYS` ni dans `FIELD_RANKS`,
-donc `groupOf()` les rend au groupe général avec le rang `0`, comme
-`exclusion_patterns`. Comme ce dernier, ce ne sont pas des entités mais des
-valeurs stockées par l'intégration : la carte les dessine donc après les
-entités, avec les seuils entre les deux.
+Les seuils portent un rang explicite (`rankOf`) ; `groupOf()` rend les trois
+autres clés au groupe général avec le rang `0`, et la seule clé de `LIST_KEYS` au
+groupe des exclusions. Le groupe général ne rassemble donc pas des valeurs par
+leur nature mais par ce qu'elles **sont** : la configuration stockée par
+l'intégration, dans l'entrée, par opposition aux entités qui pilotent le
+thermostat. Il contient une référence d'entité — celle des modes — et deux
+réglages.
+
+L'ordre **à l'intérieur** du groupe général vient du seul ordre servi, puisque
+`fan_mode_select_entity`, `hysteresis` et `min_delay` portent le même rang `0` :
+`Array.prototype.sort` étant stable depuis ES2019, l'entité source reste devant
+l'hystérésis puis le délai. Aucune entrée de `FIELD_RANKS` n'est donc
+nécessaire, et le test le vérifie sur la charge réellement servie plutôt que sur
+une constante recopiée.
+
+`GROUP_TITLES` nomme les trois premiers groupes et pas le quatrième : la rangée
+des motifs n'a pas de titre, elle appartient toujours à « Settings ». Un groupe
+absent de `GROUP_TITLES` n'est donc pas dessiné comme un champ mais comme une
+rangée à part entière.
 
 Les bornes servies, selon l'unité du thermostat :
 
@@ -496,12 +681,18 @@ le widget affiche déjà la valeur suffixée (`5 min`) : son libellé
 `widget.min_delay` reste donc « Délai minimum », sans quoi l'unité
 apparaîtrait deux fois.
 
-Les trois groupes disent ce qu'une clé **est** : le groupe de pilotage porte les
+Les quatre groupes disent ce qu'une clé **est** : le groupe de pilotage porte les
 deux entités qui disent si la fonction tourne, les seuils règlent chaque
-`fan_mode`, le dernier rassemble la configuration stockée par l'intégration.
-`rest_mode` et `enabled` ne sont donc pas dans « Settings » : ce ne sont pas des
-options de configuration, mais des entités. Ils ouvrent la carte, puisque rien
-de ce qui suit n'a d'effet tant que l'interrupteur est éteint.
+`fan_mode`, les deux derniers rassemblent la configuration stockée par
+l'intégration. `rest_mode` et `enabled` ne sont donc pas dans « Settings » : ce
+ne sont pas des options de configuration, mais des entités. Ils ouvrent la carte,
+puisque rien de ce qui suit n'a d'effet tant que l'interrupteur est éteint.
+
+L'entité source des modes est l'exception qui confirme la règle : c'est bien
+une entité, mais elle ne pilote rien. Elle dit seulement **d'où** vient la liste
+des modes, ce que l'intégration stocke dans l'entrée comme les deux scalaires.
+Sa place est donc dans « Settings », et son libellé dit ce qu'elle est —
+« Entité source des modes de ventilation » — et non ce qu'elle fait.
 
 L'ordre **ne suit pas** celui du transport. L'intégration écrit `rest_mode`
 avant `enabled`, mais la carte dessine l'interrupteur en premier : c'est le
@@ -515,17 +706,83 @@ champ à pas de 1. C'est le cas du délai minimum, dont le pas vaut `1` : sa
 valeur est donc toujours un entier. L'hystérésis a un pas de `0.1` et garde sa
 décimale.
 
-### 5.5 Les textes
+### 5.7 Le champ d'entité source des modes
+
+Le réglage `fan_mode_select_entity` est le seul champ de la carte qui ne soit ni
+un nombre, ni un booléen, ni une liste de textes : c'est un **sélecteur
+d'entité**. Python le sert avec son `kind` et les domaines autorisés :
+
+```python
+{"key": "fan_mode_select_entity", "kind": "entity",
+ "domains": ["select", "input_select"]}
+```
+
+La carte ne code pas ces domaines. Elle reçoit `domains` et le transmet au
+sélecteur, si bien qu'un seul endroit — `_select_entity_field` dans
+`websocket_api.py` — décide de ce que le formulaire natif et la carte
+acceptent. Le champ est donc restreint aux entités `select` et `input_select`
+des deux côtés à la fois, sans duplication : la carte ne peut pas proposer un
+`climate`, et la valeur enregistrée ne peut pas en être un non plus.
+
+`domains` est facultatif dans le contrat de la carte : un champ `entity` servi
+sans domaine donne un sélecteur qui accepte **toute** entité. C'est le
+comportement du SDK, et le test le vérifie, parce qu'un futur champ d'entité
+libre n'aura pas à changer la carte.
+
+Le champ est **facultatif**. Vidé, il est envoyé en `null` : la carte traduit
+`undefined` en `null` pour que la clé reste dans le lot, puis `apply_values`
+retire la clé de l'entrée au lieu d'y stocker `null`. Une entrée sans entité
+source est donc indiscernable d'une entrée dont l'entité source vient d'être
+retirée, et c'est ce qui remet l'auto-fan sur la liste de modes du `climate`.
+
+Le marqueur `required` du sélecteur est lié explicitement à `false` dans
+`_renderField`, et pas laissé à son défaut. `ha-selector` déclare `required =
+true`, et chaque `ha-selector-<type>` reprend ce défaut : un champ non lié
+s'affiche donc avec une astérisque, et le sélecteur d'entité masque en plus sa
+croix d'effacement tant qu'il est marqué obligatoire. Sans cette liaison, une
+entité source déjà enregistrée n'aurait plus aucun moyen d'être retirée de la
+carte, ce qui contredirait le caractère facultatif du champ. Aucun champ de
+cette carte n'est obligatoire : une valeur refusée est signalée par
+l'enregistrement, pas par le contrôle.
+
+Comme le SDK de test laisse `required` à `false`, un test qui se contente de
+lire la propriété passerait même sans la liaison. Le test de la carte définit
+donc lui-même `ha-selector` avec le défaut réel de Home Assistant avant
+`defineHaControlMocks()`, qui laisse en place un composant déjà défini : le
+défaut devient ainsi observable, et retirer la liaison fait tomber les deux
+tests.
+
+Il n'y a **aucune** validation d'existence côté carte : aucune valeur choisie
+n'est refusée, et rien n'est vérifié avant l'enregistrement. Une entité `select`
+ou `input_select` créée après coup, ou momentanément indisponible, reste une
+valeur acceptable — l'intégration retombe alors sur le `climate`. La carte lit
+bien les `options` de l'entité du brouillon, mais seulement pour l'indication en
+lecture seule décrite en 5.5 : cette lecture ne refuse rien, et son absence
+n'empêche pas d'enregistrer.
+
+### 5.8 Les textes
 
 Tous les libellés passent par le catalogue de traductions du bundle
 (`ui/src/translations.ts`), en anglais et en français. Les codes d'erreur sont
 traduits via `error.<code>`, avec repli sur `error.unknown` pour un code
 inconnu. Aucun texte n'est donc à traduire côté tableau de bord.
 
-Les deux nouveaux champs n'ont demandé **aucun** texte dans la carte : leur
+Les trois nouveaux champs n'ont demandé **aucun** texte dans la carte : leur
 libellé vient de `translateOr(\`config.field.${field.key}\`, ...)`, donc des clés
-`config.field.hysteresis` et `config.field.min_delay` ajoutées au catalogue. Un
-champ ajouté plus tard suit le même chemin sans toucher à `config-card.ts`.
+`config.field.fan_mode_select_entity`, `config.field.hysteresis` et
+`config.field.min_delay` ajoutées au catalogue, en anglais (« Fan-mode source
+entity ») et en français. Un champ ajouté plus tard suit le même chemin sans
+toucher à `config-card.ts`.
+
+Les motifs d'exclusion, eux, ne sont plus un champ : la carte les dessine
+elle-même, et leurs textes sont donc explicites — `config.pattern.label`
+(« Exclusion pattern {index} » / « Motif d'exclusion {index} »),
+`config.action.add_pattern` (« Add a pattern » / « Ajouter un motif ») et
+`config.action.remove_pattern` (« Remove » / « Supprimer »). Les deux
+paragraphes de 5.5 suivent le même chemin : `config.notice.save_to_apply` et
+`config.notice.draft_modes`, ce dernier avec un paramètre `modes`. Le contrôle de
+complétude du SDK exige les deux catalogues : une clé ajoutée d'un seul côté
+fait échouer `npm test`, pas la carte à l'exécution.
 
 ---
 
@@ -548,52 +805,99 @@ habituels de Home Assistant sur les entités.
 
 ---
 
-## 7. Effet d'un changement de motifs d'exclusion
+## 7. Effet d'un changement stocké dans l'entrée
 
-C'est le seul enregistrement qui ne se contente pas de mettre à jour une entité.
+C'est le seul type d'enregistrement qui ne se contente pas de mettre à jour une
+entité.
 
-Les motifs d'exclusion décident **quels seuils existent** : un `fan_mode` exclu
-n'a pas d'entité `number`. Modifier les motifs change donc la liste des entités,
-ce qui ne peut pas se faire à chaud par une simple écriture d'attribut.
+Deux réglages vivent dans les données de l'entrée et non sur une entité :
+`exclusion_patterns` et `fan_mode_select_entity`. Les motifs décident **quels
+seuils existent** : un `fan_mode` exclu n'a pas d'entité `number`. Modifier les
+motifs change donc la liste des entités, ce qui ne peut pas se faire à chaud par
+une simple écriture d'attribut. L'entité source des modes n'a pas cet effet,
+mais elle change ce que l'auto-fan lit à chaque cycle : elle passe par le même
+chemin parce qu'elle est stockée au même endroit, et parce qu'une écriture
+d'entrée est de toute façon suivie d'un rechargement.
 
-Déroulé exact, dans `config_store.apply_values` :
+Déroulé exact, dans `config_store.save_values` :
 
 1. les valeurs d'entités du lot sont écrites, dans l'ordre de la clé dans le
    lot reçu : un `threshold.<mode>` va sur l'entité `number` correspondante,
    `rest_mode` sur le `select`, `enabled` sur le `switch`. Une entité absente
-   n'est pas une erreur : le motif qui l'a retirée peut être dans le même lot ;
-2. si `exclusion_patterns` figure dans le lot **et** diffère des motifs stockés,
-   l'entrée est mise à jour :
+   n'est pas une erreur de validation : le motif qui l'a retirée peut être dans
+   le même lot. Elle n'est pas non plus un succès — la clé est collectée dans
+   `SaveOutcome.not_applied`, et `ws_save_config` la renvoie avec le code
+   `not_applied` en même temps que `saved: false`. Rien n'est stocké nulle part
+   pour un champ sans entité : répondre `saved: true` ferait annoncer par la
+   carte un enregistrement qui revient à sa valeur précédente à la lecture
+   suivante ;
+2. si le lot touche `exclusion_patterns` ou `fan_mode_select_entity` **et** que
+   la valeur diffère de celle stockée, l'entrée est mise à jour en **une seule**
+   écriture, dont le contenu est calculé par `_merged_entry_data` :
 
    ```python
-   hass.config_entries.async_update_entry(
-       entry,
-       data={
-           **entry.data,
-           CONF_EXCLUSION_PATTERNS: list(changes[FIELD_EXCLUSION_PATTERNS]),
-       },
-   )
+   hass.config_entries.async_update_entry(entry, data=data)
    ```
 
-   Le `**entry.data` n'est pas décoratif : les données de l'entrée portent à la
-   fois la cible (`target_vtherm_unique_id`) et les motifs. Un `data={...}` nu
-   supprimerait la cible et orphelinerait la configuration.
+   Le `**entry.data` du dictionnaire calculé n'est pas décoratif : les données de
+   l'entrée portent à la fois la cible (`target_vtherm_unique_id`) et les deux
+   réglages. Un `data={...}` nu supprimerait la cible et orphelinerait la
+   configuration. Les deux réglages sont fusionnés dans **le même**
+   `async_update_entry` : deux écritures rechargeraient deux fois pour un seul
+   enregistrement ;
 
 3. la mise à jour déclenche le listener `_async_update_options`, qui fait
    `hass.config_entries.async_reload(entry.entry_id)` ;
 4. le rechargement recrée les entités de seuil (les exclues disparaissent, les
    réintégrées apparaissent) et, comme `hass.state` vaut `CoreState.running`,
-   `async_setup_entry` recharge aussi les entrées VTherm `over_climate`
-   concernées via `_reload_auto_fan_vtherms`. L'auto-fan est donc réévalué
+   `async_setup_entry` recharge aussi l'entrée VTherm `over_climate` ciblée via
+   `_reload_auto_fan_vtherms(hass, entry)`. L'auto-fan est donc réévalué
    immédiatement.
+
+Le rechargement ne vise qu'**une** entrée VTherm : `_vtherm_entry_id` joint le
+`target_vtherm_unique_id` de l'entrée du plugin à son entrée VTherm en passant
+par le registre d'entités.
+
+```python
+entity_id = ent_reg.async_get_entity_id(Platform.CLIMATE, VT_DOMAIN, target_uid)
+entry_id = ent_reg.async_get(entity_id).config_entry_id
+```
+
+Cette jointure est la seule disponible. Un VTherm tire son `unique_id` de
+l'identifiant de sa propre entrée de configuration, mais l'entrée ne conserve
+pas le `unique_id` en retour : comparer `entry.unique_id` ou les données de
+l'entrée ne trouve rien, et le rechargement ne part pas — c'est précisément ce
+qui faisait qu'un enregistrement ne changeait rien. Si la cible n'a pas encore
+d'entité `climate` dans le registre, aucune entrée n'est rechargée : le
+prochain rechargement du plugin s'en chargera.
+
+Sans entrée source (retrait de la dernière entrée de configuration),
+`_reload_auto_fan_vtherms(hass)` recharge toutes les entrées VTherm de type
+`over_climate`. Ce chemin ne concerne que la disparition du plugin, pas un
+enregistrement.
+
+Un rechargement d'entrée détruit les plateformes et leurs entités, alors que le
+manager, lui, appartient au VTherm et survit. `async_unload_entry` appelle donc
+`manager.reset_entities()`, qui remet à zéro les drapeaux de création et vide le
+compartiment d'entités **sur place** (les plateformes y écrivent par référence),
+puis `discard_platforms(hass, target_uid)`, qui jette les callbacks
+`async_add_entities` des plateformes déchargées. Sans ce nettoyage, le cycle
+suivant croirait les entités toujours présentes, ne les recréerait pas, et le
+thermostat n'aurait plus aucun contrôle où écrire.
 
 Conséquences visibles pour l'utilisateur :
 
 - le thermostat est brièvement indisponible le temps du rechargement ;
-- `apply_values` **ne rafraîchit pas** le manager une seconde fois dans ce cas :
+- `save_values` **ne rafraîchit pas** le manager une seconde fois dans ce cas :
   le rechargement s'en charge, et un second rafraîchissement serait redondant ;
-- si les motifs sont inchangés, **aucun** rechargement n'a lieu ; le manager est
-  alors rafraîchi une seule fois pour tout le lot, pas une fois par champ.
+- si aucun des deux réglages n'a changé, **aucun** rechargement n'a lieu :
+  `_merged_entry_data` rend `None`, et le manager est alors rafraîchi une seule
+  fois pour tout le lot, pas une fois par champ. C'est vrai en particulier d'un
+  enregistrement qui renvoie l'entité source déjà stockée, ou qui la renvoie
+  vide alors qu'aucune n'était déclarée ;
+- retirer l'entité source **supprime la clé** au lieu d'y écrire `null`. Le
+  transport envoie `null` pour dire « retire-le » ; l'entrée, elle, ne doit pas
+  garder la trace d'une entité source qui n'existe plus.
 
 ### 7.1 Refus d'un seuil rendu orphelin par le lot
 
@@ -602,7 +906,7 @@ Un lot qui, simultanément, exclut un `fan_mode` et fournit un seuil pour ce
 contrôle, la valeur serait écrite dans une entité que le même enregistrement
 supprime juste après.
 
-### 7.2 Bornes des deux nouveaux réglages
+### 7.2 Bornes de l'hystérésis et du délai minimum
 
 Les deux réglages sont validés côté Python, par `_check_hysteresis` et
 `_check_min_delay`, avec les mêmes règles que les seuils : un `bool` est refusé

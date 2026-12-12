@@ -18,6 +18,9 @@ FEATURE_MANAGER_AUTO_FAN = "auto_fan"
 # VTherm core keys (mirrored here to keep the plugin decoupled from the core)
 # ---------------------------------------------------------------------------
 
+#: Domain of the Versatile Thermostat core integration.
+THERMOSTAT_DOMAIN = "versatile_thermostat"
+
 #: Key holding the thermostat type in a VTherm config entry.
 CONF_THERMOSTAT_TYPE = "thermostat_type"
 
@@ -33,6 +36,13 @@ CONF_TARGET_VTHERM = "target_vtherm_unique_id"
 
 #: Regular-expression patterns excluding fan_modes from threshold creation.
 CONF_EXCLUSION_PATTERNS = "exclusion_patterns"
+
+#: Optional ``select`` entity supplying the fan modes of the underlying climate.
+CONF_FAN_MODE_SELECT_ENTITY = "fan_mode_select_entity"
+
+#: Key holding the underlying entity list of a VTherm config entry. Mirrors the
+#: core's ``CONF_UNDERLYING_LIST``, which ``vtherm_api`` does not export.
+CONF_UNDERLYING_ENTITY_IDS = "underlying_entity_ids"
 
 # ---------------------------------------------------------------------------
 # VTherm HVAC mode values (mirrored from the core)
@@ -171,6 +181,20 @@ DATA_ENTITIES = "entities"
 #: Domain of the dashboard that hosts the UI plugin.
 DASHBOARD_DOMAIN = "vtherm_dashboard"
 
+#: Domain of the ``select`` entities that can be a fan-mode source.
+SELECT_DOMAIN = "select"
+
+#: Domain of the ``input_select`` entities that can be a fan-mode source.
+INPUT_SELECT_DOMAIN = "input_select"
+
+#: Domains accepted as a fan-mode source entity, most specific first. Both expose
+#: the current option as the state and the list in ``options``, and both offer a
+#: ``select_option`` service taking ``option``.
+FAN_MODE_SOURCE_DOMAINS = (SELECT_DOMAIN, INPUT_SELECT_DOMAIN)
+
+#: Domain of the climate entities the plugin drives by fan mode.
+CLIMATE_DOMAIN = "climate"
+
 #: Identifier the plugin is declared and rendered under, in Python and in JS.
 UI_PLUGIN_ID = "auto_fan"
 
@@ -202,6 +226,11 @@ DATA_UI_PLUGIN_URL = "ui_plugin_url"
 #: WebSocket commands served to the dashboard card.
 WS_GET_CONFIG = f"{DOMAIN}/config/get"
 WS_SAVE_CONFIG = f"{DOMAIN}/config/save"
+WS_SET_SCOPE = f"{DOMAIN}/config/scope"
+
+#: Provenance of the values a thermostat runs with.
+SCOPE_GLOBAL = "global"
+SCOPE_DEDICATED = "dedicated"
 
 #: Set while the WebSocket commands are registered, so setup stays idempotent.
 DATA_WEBSOCKET_REGISTERED = "websocket_registered"
@@ -209,6 +238,8 @@ DATA_WEBSOCKET_REGISTERED = "websocket_registered"
 #: Per-field error codes returned to the card. Stable: the frontend translates
 #: them, so they must not be reworded.
 ERR_INVALID_REGEX = "invalid_regex"
+ERR_NO_CONFIG_ENTRY = "no_config_entry"
+ERR_LAST_CONFIG_ENTRY = "last_config_entry"
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +250,7 @@ ERR_INVALID_REGEX = "invalid_regex"
 #: plugin reports back, so a field and its value always travel together.
 FIELD_ENABLED = "enabled"
 FIELD_REST_MODE = "rest_mode"
+FIELD_FAN_MODE_SELECT_ENTITY = "fan_mode_select_entity"
 FIELD_EXCLUSION_PATTERNS = "exclusion_patterns"
 FIELD_HYSTERESIS = "hysteresis"
 FIELD_MIN_DELAY = "min_delay"
@@ -233,9 +265,14 @@ KIND_NUMBER = "number"
 KIND_SELECT = "select"
 KIND_BOOLEAN = "boolean"
 KIND_TEXT_LIST = "text_list"
+KIND_ENTITY = "entity"
 
 #: Per-field refusal codes. They answer "what is wrong with this control", so
 #: the card can place the message next to the control it concerns.
 ERR_UNKNOWN_FIELD = "unknown_field"
 ERR_INVALID_TYPE = "invalid_type"
 ERR_OUT_OF_RANGE = "out_of_range"
+
+#: A field the batch was valid for but that had no entity to receive it. It is
+#: not a refusal of the value: the value is fine, the control is missing.
+ERR_NOT_APPLIED = "not_applied"

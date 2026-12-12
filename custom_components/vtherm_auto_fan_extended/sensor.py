@@ -76,8 +76,10 @@ class AutoFanCurrentFanModeSensor(ManagerBoundEntity, RestoreSensor):
         entity_bucket(self.hass, self._manager.vtherm_unique_id)["sensor"] = self
 
     async def async_will_remove_from_hass(self) -> None:
-        """Unregister from the manager."""
-        entity_bucket(self.hass, self._manager.vtherm_unique_id)["sensor"] = None
+        """Unregister from the manager, unless a newer sensor took the slot."""
+        bucket = entity_bucket(self.hass, self._manager.vtherm_unique_id)
+        if bucket.get("sensor") is self:
+            bucket["sensor"] = None
 
     @callback
     def update_fan_mode(self, fan_mode: str) -> None:

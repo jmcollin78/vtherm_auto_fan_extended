@@ -6,19 +6,23 @@
                 "title": "Auto Fan — target thermostat",
                 "data": {
                     "target_vtherm_unique_id": "Target VTherm entity",
-                    "exclusion_patterns": "Excluded fan modes (regex)"
+                    "exclusion_patterns": "Excluded fan modes (regex)",
+                    "fan_mode_select_entity": "Fan-mode source entity (optional)"
                 },
                 "data_description": {
-                    "exclusion_patterns": "Fan modes matching one of these patterns get no threshold. A fixed name matches exactly (e.g. off); use wildcards for a partial match (e.g. .*auto.*)."
+                    "exclusion_patterns": "Fan modes matching one of these patterns get no threshold. A fixed name matches exactly (e.g. off); use wildcards for a partial match (e.g. .*auto.*).",
+                    "fan_mode_select_entity": "Entity whose options replace the fan-mode list of the underlying climate. Accepts a select or an input_select entity. Leave empty to use the fan modes of the climate itself."
                 }
             },
             "reconfigure": {
                 "title": "Auto Fan — excluded fan modes",
                 "data": {
-                    "exclusion_patterns": "Excluded fan modes (regex)"
+                    "exclusion_patterns": "Excluded fan modes (regex)",
+                    "fan_mode_select_entity": "Fan-mode source entity (optional)"
                 },
                 "data_description": {
-                    "exclusion_patterns": "Fan modes matching one of these patterns get no threshold. A fixed name matches exactly (e.g. off); use wildcards for a partial match (e.g. .*auto.*)."
+                    "exclusion_patterns": "Fan modes matching one of these patterns get no threshold. A fixed name matches exactly (e.g. off); use wildcards for a partial match (e.g. .*auto.*).",
+                    "fan_mode_select_entity": "Entity whose options replace the fan-mode list of the underlying climate. Accepts a select or an input_select entity. Leave empty to use the fan modes of the climate itself."
                 }
             }
         },

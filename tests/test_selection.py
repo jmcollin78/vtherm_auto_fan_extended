@@ -11,11 +11,13 @@ from custom_components.vtherm_auto_fan_extended.const import (
     VTHERM_HVAC_MODE_OFF,
 )
 from custom_components.vtherm_auto_fan_extended.selection import (
+    FanModeSource,
     compile_exclusion_patterns,
     compute_default_rest_mode,
     compute_default_thresholds,
     is_coherence_guard,
     is_participant,
+    resolve_fan_mode_source,
     select_fan_mode,
 )
 
@@ -469,3 +471,101 @@ def test_hysteresis_never_delays_a_rise(two_speed_thresholds) -> None:
                 if result == active:
                     continue
                 assert result == plain, (dtemp, active, hysteresis)
+
+
+# ---------------------------------------------------------------------------
+# resolve_fan_mode_source
+# ---------------------------------------------------------------------------
+SELECT = "select.airflow"
+INPUT_SELECT = "input_select.airflow"
+CLIMATE = "climate.living_room"
+CLIMATE_MODES = ["off", "low", "high"]
+
+
+@pytest.mark.parametrize(
+    "select_state, select_options",
+    [
+        ("unavailable", ["quiet", "turbo"]),
+        ("unknown", ["quiet", "turbo"]),
+        ("quiet", []),
+        ("quiet", None),
+        (None, ["quiet", "turbo"]),
+    ],
+)
+def test_source_falls_back_to_the_climate(select_state, select_options) -> None:
+    """An unusable select never supplies the list; the climate does."""
+    resolved = resolve_fan_mode_source(
+        SELECT, select_state, select_options, CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=tuple(CLIMATE_MODES), source=CLIMATE, destination=CLIMATE
+    )
+
+
+def test_source_falls_back_when_no_select_is_declared() -> None:
+    """With no select declared the climate is the only candidate."""
+    resolved = resolve_fan_mode_source(
+        None, None, None, CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=tuple(CLIMATE_MODES), source=CLIMATE, destination=CLIMATE
+    )
+
+
+@pytest.mark.parametrize(
+    "declared", [SELECT, INPUT_SELECT], ids=["select", "input_select"]
+)
+def test_source_prefers_a_usable_select(declared: str) -> None:
+    """A declared, usable and non-empty source supplies modes and destination.
+
+    ``select`` and ``input_select`` expose the read model the resolution needs
+    — the current option in ``state`` and the list in ``options`` — so the
+    resolution must not depend on which of the two was declared.
+    """
+    resolved = resolve_fan_mode_source(
+        declared, "quiet", ["quiet", "turbo"], CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=("quiet", "turbo"), source=declared, destination=declared
+    )
+
+
+@pytest.mark.parametrize(
+    "declared_state, declared_options",
+    [("unavailable", ["quiet", "turbo"]), ("quiet", None)],
+    ids=["unavailable", "no-options"],
+)
+def test_an_unusable_input_select_falls_back_to_the_climate(
+    declared_state, declared_options
+) -> None:
+    """An unusable input_select is skipped exactly like an unusable select."""
+    resolved = resolve_fan_mode_source(
+        INPUT_SELECT, declared_state, declared_options, CLIMATE, CLIMATE_MODES
+    )
+    assert resolved == FanModeSource(
+        options=tuple(CLIMATE_MODES), source=CLIMATE, destination=CLIMATE
+    )
+
+
+def test_source_names_the_climate_even_without_modes() -> None:
+    """A climate with no fan modes still names itself as source and destination.
+
+    An empty list and "nothing configured" must stay distinguishable, so the
+    destination survives an empty resolution.
+    """
+    resolved = resolve_fan_mode_source(None, None, None, CLIMATE, [])
+    assert resolved == FanModeSource(
+        options=(), source=CLIMATE, destination=CLIMATE
+    )
+
+
+def test_source_is_frozen_and_hashable() -> None:
+    """The resolution is a value: it cannot be mutated and compares by value."""
+    resolved = resolve_fan_mode_source(
+        SELECT, "quiet", ["quiet", "turbo"], CLIMATE, CLIMATE_MODES
+    )
+    with pytest.raises(AttributeError):
+        resolved.options = ()  # type: ignore[misc]
+    assert hash(resolved) == hash(
+        FanModeSource(("quiet", "turbo"), SELECT, SELECT)
+    )

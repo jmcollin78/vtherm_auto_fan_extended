@@ -163,8 +163,13 @@ rendered as an unknown value.
 ### Requirement: The configuration card edits the configured values
 
 The configuration card SHALL let the user edit the per-`fan_mode` thresholds,
-the hysteresis, the minimum delay, the rest mode, the enable switch and the
-exclusion patterns, and SHALL NOT offer any other setting.
+the hysteresis, the minimum delay, the rest mode, the enable switch, the
+exclusion patterns and the optional fan-mode source entity, and SHALL NOT offer
+any other setting.
+
+The fan-mode source entity SHALL be offered before the exclusion patterns, in the
+order the plugin serves the fields. It SHALL accept a `select` or an
+`input_select`, since the list may live in either.
 
 #### Scenario: Editing a threshold
 
@@ -195,6 +200,35 @@ exclusion patterns, and SHALL NOT offer any other setting.
 
 - **WHEN** the user changes the minimum delay and saves
 - **THEN** the minimum delay number entity holds the new value
+
+#### Scenario: Choosing the fan-mode select entity
+
+- **WHEN** the user picks a select entity in the card and saves
+- **THEN** the stored fan-mode select entity is that entity
+
+#### Scenario: Choosing an input_select entity
+
+- **WHEN** the user picks an `input_select` entity in the card and saves
+- **THEN** the stored fan-mode select entity is that entity
+
+#### Scenario: The select entity is optional in the card
+
+- **WHEN** no fan-mode select entity is stored
+- **THEN** the card offers the field empty
+- **AND** a save that leaves it empty is accepted
+
+#### Scenario: No field is drawn as required
+
+- **WHEN** the card draws its fields
+- **THEN** none of them is marked as required
+- **AND** the card never relies on the default of the underlying control, whose
+  required marker is on unless it is bound
+
+#### Scenario: A stored select entity is removable
+
+- **WHEN** a fan-mode select entity is stored
+- **THEN** the card offers a way to clear it, which a required control withholds
+- **AND** clearing it and saving stores no select entity
 
 ### Requirement: The card owns its draft and save cycle
 
@@ -256,6 +290,29 @@ that the message can be displayed next to the control it concerns.
 - **WHEN** the save names a field that is not editable for the target
 - **THEN** the answer identifies that field and refuses it
 
+### Requirement: A value that was not applied is not reported as saved
+
+The save SHALL write each value it can and SHALL report, per field, the ones it
+could not apply. When a field has no entity to receive it — for instance a
+setting whose control has not been created for that thermostat yet — the answer
+SHALL name that field with a not-applied reason and SHALL NOT state that the
+save succeeded. The value is stored nowhere, so answering a success would let
+the card announce a save that reverts on the next read.
+
+#### Scenario: A field with no entity
+
+- **WHEN** the user saves a setting whose control does not exist for the
+  thermostat
+- **THEN** the answer names that field with a not-applied reason
+- **AND** the card does not announce that the configuration was saved
+- **AND** the card keeps what the user typed
+
+#### Scenario: Only the missing fields are named
+
+- **WHEN** a batch holds one field that is applied and one that is not
+- **THEN** the applied field is written
+- **AND** only the missing field is reported
+
 ### Requirement: The written values are the ones reported back
 
 A successful save SHALL answer with the effective stored values, and those values
@@ -269,9 +326,9 @@ SHALL be what the card displays afterwards.
 
 ### Requirement: Boundaries are served by the plugin
 
-The minimum, the maximum, the step, the unit and the available options SHALL be
-provided by the plugin together with the current values, so that the card never
-restates a bound.
+The minimum, the maximum, the step, the unit, the available options and the
+entity filter SHALL be provided by the plugin together with the current values,
+so that the card never restates a bound.
 
 This SHALL cover the hysteresis and the minimum delay as it covers the
 thresholds, including the Celsius and Fahrenheit variants of the hysteresis.
@@ -285,13 +342,20 @@ thresholds, including the Celsius and Fahrenheit variants of the hysteresis.
 #### Scenario: Rest mode choices
 
 - **WHEN** the card loads the configuration
-- **THEN** the rest mode choices are the `fan_mode`s actually available for that
-  thermostat
+- **THEN** the rest mode choices are the fan modes actually available for that
+  thermostat, whichever source supplies them
 
 #### Scenario: Boundaries of the new settings
 
 - **WHEN** the card loads the configuration
 - **THEN** it receives the bounds of the hysteresis and of the minimum delay
+
+#### Scenario: The select entity field is an entity picker
+
+- **WHEN** the card loads the configuration
+- **THEN** the fan-mode select entity is served as an entity field restricted to
+  the domains that can supply a fan-mode list, `select` and `input_select`
+- **AND** the card does not have to know that restriction
 
 ### Requirement: Configuration access requires administrator rights
 
@@ -363,3 +427,256 @@ French and English, following the dashboard language with a defined fallback.
 
 - **WHEN** the dashboard language has no translation
 - **THEN** a defined fallback language is used instead of raw keys
+
+### Requirement: Writing the fan-mode select entity reloads the integration
+
+Changing the declared fan-mode select entity through the card SHALL persist it
+where the native configuration stores it, and SHALL trigger the reload that
+reconciles the threshold entities and the rest-mode select against the newly
+effective fan modes.
+
+Clearing it SHALL fall the auto fan back to the underlying climate's `fan_modes`
+and SHALL reconcile the entities the same way.
+
+The write SHALL preserve the target thermostat and the exclusion patterns of the
+entry.
+
+#### Scenario: A select entity is declared
+
+- **WHEN** the user saves a select entity where none was declared
+- **THEN** the entry stores that entity
+- **AND** the entry is reloaded
+- **AND** the threshold entities match the options of that select
+- **AND** the entry still targets the same thermostat and keeps its patterns
+
+#### Scenario: The select entity is removed
+
+- **WHEN** the user clears the select entity and saves
+- **THEN** the entry no longer stores one
+- **AND** the threshold entities match the underlying climate's `fan_modes`
+
+#### Scenario: Select entity and values in one save
+
+- **WHEN** the user saves a changed select entity together with changed
+  thresholds
+- **THEN** the reload happens once, after the values are applied
+
+### Requirement: The select entity field is served before the exclusion patterns
+
+The plugin SHALL serve the fan-mode select entity field ahead of the exclusion
+patterns field, in the same relative order as the native forms, so that the card
+and the native configuration present the setting at the same place.
+
+The card SHALL place the two settings in the order it is served, and SHALL NOT
+reverse them. It MAY draw the exclusion patterns in a row of their own, since
+that row is offered after the settings the plugin serves them with.
+
+#### Scenario: The served order places the setting first
+
+- **WHEN** the card reads the configuration
+- **THEN** the fan-mode select entity field appears before the exclusion patterns
+  field
+
+#### Scenario: The card keeps the served order
+
+- **WHEN** the card draws the settings of the general group
+- **THEN** the fan-mode select entity is drawn above the exclusion patterns
+- **AND** the card does not reverse the two
+
+#### Scenario: Both surfaces agree on the position
+
+- **WHEN** a user compares the native reconfigure form with the card
+- **THEN** the fan-mode select entity comes before the exclusion patterns on both
+
+### Requirement: The single-line settings share one row
+
+The card SHALL draw the fan-mode source entity, the hysteresis and the minimum
+delay on one row, in the order the plugin serves them, and SHALL NOT draw any
+other field on that row.
+
+Each of those fields SHALL be drawn with a title above its control, so that the
+three controls of the row start at the same vertical offset and their inputs
+align. The title SHALL name the setting it sits above and SHALL be drawn as the
+name of one control, not as the heading of a group of fields.
+
+#### Scenario: The single-line settings share one row
+
+- **WHEN** the card draws the configuration of a thermostat
+- **THEN** the fan-mode source entity, the hysteresis and the minimum delay are
+  drawn in that order on one row
+- **AND** no other field is drawn on that row
+
+#### Scenario: The three inputs align
+
+- **WHEN** the card draws the configuration of a thermostat
+- **THEN** the fan-mode source entity, the hysteresis and the minimum delay are
+  each drawn with a title above its control
+- **AND** the three controls of the row start at the same vertical offset
+
+#### Scenario: A title names one control
+
+- **WHEN** the card draws the settings row
+- **THEN** each title names the setting drawn below it
+- **AND** the titles are drawn at the place of a field's name rather than as the
+  heading of a group of fields
+
+#### Scenario: The list of patterns does not move its neighbours
+
+- **WHEN** the stored configuration holds many exclusion patterns
+- **THEN** the row of single-line settings keeps its layout
+- **AND** the growing list neither stretches nor shifts it
+
+### Requirement: The exclusion patterns have a row of their own
+
+The card SHALL draw the exclusion patterns below the single-line settings, across
+the full width of the card, without a section heading, and SHALL NOT draw any
+other field on their row.
+
+#### Scenario: The exclusion patterns have their own row
+
+- **WHEN** the card draws the configuration of a thermostat
+- **THEN** the exclusion patterns are drawn below the single-line settings
+- **AND** they occupy the full width of the card
+- **AND** no other field shares their row
+
+#### Scenario: The patterns keep their relative position
+
+- **WHEN** the card draws the configuration of a thermostat
+- **THEN** the fan-mode source entity is drawn above the exclusion patterns
+
+### Requirement: Each exclusion pattern is edited in its own block
+
+The card SHALL draw the exclusion patterns as one input block per pattern, rather
+than as one multi-line control, so that a pattern can be added, changed or
+removed without touching the others.
+
+Each block SHALL offer its own delete action, and the row SHALL offer an action
+that appends an empty block. Deleting the last block SHALL leave an empty list,
+not a missing setting.
+
+#### Scenario: Adding a pattern
+
+- **WHEN** the user appends a block and types a pattern in it
+- **THEN** a save sends that pattern appended to the stored list
+
+#### Scenario: Removing one pattern
+
+- **WHEN** the user deletes the third of four blocks and saves
+- **THEN** the saved list holds the other three patterns in their original order
+
+#### Scenario: Every block is removable
+
+- **WHEN** the user deletes every block and saves
+- **THEN** the saved list is empty
+
+### Requirement: A saved pattern list holds only the filled blocks
+
+A save SHALL send the pattern list the integration already accepts: the text of
+each block in the order the blocks are drawn, with the blocks left blank left out
+of the list and the order of the others preserved.
+
+#### Scenario: A blank block is not stored
+
+- **WHEN** the user appends a block, leaves it empty and saves
+- **THEN** the saved list holds no empty entry
+
+#### Scenario: The block order is the saved order
+
+- **WHEN** the user fills the first, second and third block and saves
+- **THEN** the saved list holds those three patterns in that order
+
+### Requirement: The pattern blocks follow the card width
+
+The card SHALL draw three pattern blocks on one line when it is wide enough for
+them, and SHALL reduce that count rather than squeeze a block below a usable
+width when it is not.
+
+#### Scenario: A wide card holds three blocks per line
+
+- **WHEN** the card draws several exclusion patterns on a wide card
+- **THEN** three blocks are drawn on one line
+
+#### Scenario: A narrow card holds fewer blocks per line
+
+- **WHEN** the card is too narrow for three blocks
+- **THEN** fewer blocks are drawn on one line
+- **AND** no block is drawn below a usable width
+
+### Requirement: The offered fan modes follow the saved configuration
+
+The thresholds and the rest-mode choices the card offers SHALL remain derived
+from the saved configuration, because they describe the entries the integration
+has reconciled.
+
+Changing the fan-mode source entity while the card holds a draft SHALL NOT be
+presented as having already refreshed them.
+
+#### Scenario: The source entity is changed and not yet saved
+
+- **WHEN** the user picks another fan-mode source entity in the card
+- **THEN** the offered thresholds and rest-mode choices still describe the saved
+  configuration
+
+#### Scenario: Nothing is written while the draft differs
+
+- **WHEN** the user changes the fan-mode source entity and leaves the card
+  without saving
+- **THEN** nothing has been written
+- **AND** the offered fan modes still describe the saved configuration
+
+### Requirement: A changed source entity is flagged as needing a save
+
+While the draft fan-mode source entity differs from the saved one, the card SHALL
+say that a save is required before the offered fan modes match that entity. The
+message SHALL be drawn with the field whose change causes it appear, and SHALL
+disappear when the draft matches the saved value again.
+
+#### Scenario: The source entity is changed and not yet saved
+
+- **WHEN** the user picks another fan-mode source entity in the card
+- **THEN** the card states that a save is required to refresh the fan modes
+- **AND** the values already stored are left untouched
+
+#### Scenario: The change is discarded
+
+- **WHEN** the user restores the fan-mode source entity to its saved value
+- **THEN** the message is no longer drawn
+
+#### Scenario: The change is saved
+
+- **WHEN** the user saves the new fan-mode source entity
+- **THEN** the card offers the fan modes of the saved entity
+- **AND** the message is no longer drawn
+
+### Requirement: The card indicates the modes the draft source entity offers
+
+While the draft fan-mode source entity differs from the saved one, the card SHALL
+show which fan modes that entity currently offers.
+
+The indication SHALL be read-only, SHALL NOT be an editable field, and SHALL NOT
+let a threshold be set for a mode the saved configuration does not hold.
+
+#### Scenario: The draft entity offers options
+
+- **WHEN** the user picks a fan-mode source entity whose options are known
+- **THEN** the card lists those options
+- **AND** the list is read-only
+
+#### Scenario: The indication offers no threshold
+
+- **WHEN** the indication reports a mode the saved configuration does not hold
+- **THEN** the card offers no threshold for that mode
+- **AND** the offered thresholds remain those of the saved configuration
+
+### Requirement: An unusable draft source entity falls back to the climate
+
+When the draft fan-mode source entity is empty, or its state is unavailable or
+unknown, or it holds no option, the card SHALL indicate the underlying climate's
+fan modes rather than an empty list, matching the selection the integration makes
+in the same situation.
+
+#### Scenario: The draft entity offers nothing usable
+
+- **WHEN** the draft entity is empty, unavailable, unknown, or holds no option
+- **THEN** the card indicates the fan modes of the underlying climate
+- **AND** it does not indicate an empty list as the fan modes in effect

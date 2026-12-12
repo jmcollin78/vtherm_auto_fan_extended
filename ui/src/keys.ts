@@ -3,13 +3,15 @@
  *
  * They are deliberately few and literal: every one of them is also written in
  * Python, in `const.py`, and a mismatch would silently hide the feature from the
- * dashboard instead of failing loudly. A test asserts that the identifier and
- * the attribute below are the values Python declares.
+ * dashboard instead of failing loudly. The parity test asserts the identifier
+ * and the attribute below, plus the domain of the component: those three are
+ * the only ones it covers, so the rest of this module is guarded by review and
+ * by the card tests, not by a comparison with Python.
  *
  * The table of editable fields is *not* repeated here. The integration sends it
  * with every read, bounds included, so a change of a bound reaches the card
  * without rebuilding the bundle. This module only says how to group the keys it
- * receives and which heading to draw above them.
+ * receives and which heading to draw above each group.
  */
 
 import type { MessageKey } from "./translations.js";
@@ -35,6 +37,9 @@ export const FIELD_REST_MODE = "rest_mode";
 /** The key of the exclusion patterns, as in `const.FIELD_EXCLUSION_PATTERNS`. */
 export const FIELD_EXCLUSION_PATTERNS = "exclusion_patterns";
 
+/** The key of the `select` that carries the fan modes, as in `const.FIELD_FAN_MODE_SELECT_ENTITY`. */
+export const FIELD_FAN_MODE_SELECT_ENTITY = "fan_mode_select_entity";
+
 /** The key of the release hysteresis, as in `const.FIELD_HYSTERESIS`. */
 export const FIELD_HYSTERESIS = "hysteresis";
 
@@ -44,12 +49,20 @@ export const FIELD_MIN_DELAY = "min_delay";
 /** The kinds the plugin serves for an editable field, as in the `const.KIND_*` values. */
 export const KIND_NUMBER = "number";
 export const KIND_SELECT = "select";
+export const KIND_ENTITY = "entity";
 export const KIND_BOOLEAN = "boolean";
 export const KIND_TEXT_LIST = "text_list";
 
-/** The WebSocket commands, as in `const.WS_GET_CONFIG` and `const.WS_SAVE_CONFIG`. */
+/** The WebSocket commands, as in `const.WS_GET_CONFIG`, `WS_SAVE_CONFIG` and `WS_SET_SCOPE`. */
 export const WS_GET_CONFIG = `${COMPONENT_DOMAIN}/config/get`;
 export const WS_SAVE_CONFIG = `${COMPONENT_DOMAIN}/config/save`;
+export const WS_SET_SCOPE = `${COMPONENT_DOMAIN}/config/scope`;
+
+/** The provenance of the values in effect, as in `const.SCOPE_GLOBAL` and `SCOPE_DEDICATED`. */
+export const SCOPE_GLOBAL = "global";
+export const SCOPE_DEDICATED = "dedicated";
+
+export type Scope = typeof SCOPE_GLOBAL | typeof SCOPE_DEDICATED;
 
 /** Whether a field key is a per-`fan_mode` threshold. */
 export function isThresholdKey(key: string): boolean {
@@ -64,24 +77,41 @@ export function thresholdFanMode(key: string): string {
 /**
  * The groups a field is drawn under.
  *
- * The three of them say what a key *is*, which is what decides where a user
- * looks for it: the thresholds tune each `fan_mode`, the state of the feature is
- * held by two entities of the thermostat, and the rest is the configuration the
- * integration stores for itself.
+ * They say what a key *is*, which is what decides where a user looks for it: the
+ * thresholds tune each `fan_mode`, the state of the feature is held by two
+ * entities of the thermostat, the rest is the configuration the integration
+ * stores for itself, and the exclusion patterns are the only setting that is a
+ * list and is therefore drawn on a row of its own rather than in the columns of
+ * the settings row.
  */
 export const GROUP_THRESHOLDS = "group.thresholds";
 export const GROUP_CONTROL = "group.control";
 export const GROUP_GENERAL = "group.general";
+export const GROUP_EXCLUSIONS = "group.exclusions";
 
 /** The keys that are the state of the feature, held by its own entities. */
 const CONTROL_KEYS: ReadonlySet<string> = new Set([FIELD_ENABLED, FIELD_REST_MODE]);
+
+/**
+ * The keys drawn as a list of blocks rather than as one control in a column.
+ *
+ * The exclusion patterns are a list, and the control that edits a list is as
+ * tall and as wide as the list it holds: drawn in a column of the settings grid
+ * it would swallow that column. A group of their own gives them the full width
+ * and keeps the one-line settings on a row that does not move when a pattern is
+ * added.
+ */
+const LIST_KEYS: ReadonlySet<string> = new Set([FIELD_EXCLUSION_PATTERNS]);
 
 /** The group a field key is drawn under. */
 export function groupOf(key: string): string {
     if (isThresholdKey(key)) {
         return GROUP_THRESHOLDS;
     }
-    return CONTROL_KEYS.has(key) ? GROUP_CONTROL : GROUP_GENERAL;
+    if (CONTROL_KEYS.has(key)) {
+        return GROUP_CONTROL;
+    }
+    return LIST_KEYS.has(key) ? GROUP_EXCLUSIONS : GROUP_GENERAL;
 }
 
 /**
@@ -102,7 +132,13 @@ export function rankOf(key: string): number {
     return FIELD_RANKS[key] ?? 0;
 }
 
-/** The heading drawn above each group, in the order the card draws them. */
+/**
+ * The heading drawn above each group, in the order the card draws them.
+ *
+ * A group with no entry is drawn without a heading. `GROUP_EXCLUSIONS` is left
+ * out on purpose: it holds a single setting whose own label names it, and a
+ * heading over one row would read as a section of its own.
+ */
 export const GROUP_TITLES: Readonly<Record<string, MessageKey>> = {
     [GROUP_CONTROL]: "config.group.control",
     [GROUP_THRESHOLDS]: "config.group.thresholds",

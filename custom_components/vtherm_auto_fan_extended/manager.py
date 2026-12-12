@@ -1,12 +1,14 @@
 """Auto Fan feature manager for Versatile Thermostat over_climate thermostats.
 
-This manager drives the ``fan_mode`` of the underlying climate from a set of
+This manager drives the ``fan_mode`` of the driven entity from a set of
 user-defined thresholds. For each ``fan_mode`` a ``number`` entity holds the
 temperature gap above which that mode becomes a candidate; a ``select`` entity
 holds the rest mode applied when the gap is below every active threshold; a
 ``switch`` entity enables or disables the whole feature. The manager reads
 those entities and, at each cycle, applies the selected ``fan_mode`` to the
-underlying climate.
+entity that supplies the list: the underlying climate, or the ``select`` or
+``input_select`` entity declared in the config entry when the climate exposes
+no ``fan_mode`` of its own.
 """
 
 from __future__ import annotations
@@ -15,15 +17,23 @@ import re
 from datetime import timedelta
 from typing import Any, TYPE_CHECKING
 
-from homeassistant.const import UnitOfTemperature
+from homeassistant.const import (
+    ATTR_OPTION,
+    SERVICE_SELECT_OPTION,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 
 from vtherm_api.log_collector import get_vtherm_logger, write_event_log
 
 from .const import (
     ATTR_AUTO_FAN_SECTION,
+    CLIMATE_DOMAIN,
     CONF_EXCLUSION_PATTERNS,
+    CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
+    CONF_UNDERLYING_ENTITY_IDS,
     DEFAULT_EXCLUSION_PATTERNS,
     DEFAULT_HYSTERESIS_CELSIUS,
     DEFAULT_HYSTERESIS_FAHRENHEIT,
@@ -35,13 +45,20 @@ from .const import (
     PLATFORM_SENSOR,
     PLATFORM_SWITCH,
 )
-from .registry import add_entities_registry, entity_bucket, managers
+from .registry import (
+    add_entities_registry,
+    empty_entity_bucket,
+    entity_bucket,
+    managers,
+)
 from .selection import (
+    FanModeSource,
     compile_exclusion_patterns,
     compute_default_rest_mode,
     compute_default_thresholds,
     filter_participants,
     is_coherence_guard,
+    resolve_fan_mode_source,
     select_fan_mode,
 )
 
@@ -66,6 +83,9 @@ class AutoFanFeatureManager:
 
         # The last fan_mode we sent to the underlying (to avoid resending).
         self._last_sent_fan_mode: str | None = None
+        # The (mode, destination) pair actually sent. A source switch changes
+        # the destination, so the same mode string is still a real change.
+        self._last_sent_pair: tuple[str, str | None] | None = None
         # Runtime clock when the last fan_mode was actually sent. Never
         # persisted: a restart must be able to send its first change at once.
         self._last_change_at: Any = None
@@ -92,6 +112,15 @@ class AutoFanFeatureManager:
         # Exclusion patterns (raw + compiled), read from the config entry.
         self._exclusion_patterns_raw: list[str] = []
         self._exclusion_patterns: list[re.Pattern[str]] = []
+
+        # The fan modes in force for this cycle and the entity that owns them.
+        # ``None`` until the first resolution: ``post_init()`` publishes the
+        # section before the entry may be reachable.
+        self._fan_mode_source: FanModeSource | None = None
+        # The select entity declared in the config entry, if any. Kept beside
+        # the resolved source so the write branch can tell the select from the
+        # climate without re-reading the entry.
+        self._fan_mode_select_entity_id: str | None = None
 
         self._active_listener: list = []
 
@@ -157,6 +186,12 @@ class AutoFanFeatureManager:
             "sent_fan_mode": self._last_sent_fan_mode,
             "rest_mode": self._rest_mode(),
             "thresholds": self._current_thresholds(),
+            # The entity the modes are read from and the one they are written
+            # to. Declared unconditionally: the source stays ``None`` until the
+            # first resolution because the resolver has not run yet, while the
+            # destination already names the default write target.
+            "fan_mode_source": self._fan_mode_source_name(),
+            "fan_mode_destination": self._fan_mode_destination(),
             "effective_hysteresis": self._hysteresis(),
             "effective_min_delay": self._min_delay(),
             # The mode the delay is currently holding back, and how long it is
@@ -211,8 +246,12 @@ class AutoFanFeatureManager:
 
     @property
     def available_fan_modes(self) -> list[str]:
-        """The fan modes currently exposed by the underlying climate."""
-        return list(self._vtherm.underlying_fan_modes or [])
+        """The fan modes in force for this cycle.
+
+        Supplied by the declared select entity when it is usable, by the
+        underlying climate otherwise.
+        """
+        return self._fan_mode_options()
 
     @property
     def device_entry(self) -> Any:
@@ -236,7 +275,7 @@ class AutoFanFeatureManager:
     @property
     def is_configured(self) -> bool:
         """True when the auto fan is enabled and has usable fan modes."""
-        return self._enabled() and bool(self._vtherm.underlying_fan_modes)
+        return self._enabled() and bool(self._fan_mode_options())
 
     @property
     def is_detected(self) -> bool:
@@ -264,26 +303,33 @@ class AutoFanFeatureManager:
         """Return the HA temperature unit."""
         return self._hass.config.units.temperature_unit
 
+    def _target_entry_data(self) -> Any:
+        """Return the plugin config entry data bound to this VTherm.
+
+        ``None`` when the entry cannot be reached (early startup, unit tests).
+        """
+        config_entries = getattr(self._hass, "config_entries", None)
+        if config_entries is None:
+            return None
+        try:
+            entries = config_entries.async_entries(DOMAIN)
+        except Exception:  # pylint: disable=broad-except
+            return None
+        for entry in entries:
+            if entry.data.get(CONF_TARGET_VTHERM) == self._vtherm.unique_id:
+                return entry.data
+        return None
+
     def _read_exclusion_patterns_raw(self) -> list[str]:
         """Read the raw exclusion patterns from the plugin config entry.
 
         Falls back to the defaults when the config entry cannot be reached (for
         example during early startup or in unit tests).
         """
-        config_entries = getattr(self._hass, "config_entries", None)
-        if config_entries is not None:
-            try:
-                entries = config_entries.async_entries(DOMAIN)
-            except Exception:  # pylint: disable=broad-except
-                entries = []
-            for entry in entries:
-                if entry.data.get(CONF_TARGET_VTHERM) == self._vtherm.unique_id:
-                    return list(
-                        entry.data.get(
-                            CONF_EXCLUSION_PATTERNS, DEFAULT_EXCLUSION_PATTERNS
-                        )
-                    )
-        return list(DEFAULT_EXCLUSION_PATTERNS)
+        entry_data = self._target_entry_data()
+        if entry_data is None:
+            return list(DEFAULT_EXCLUSION_PATTERNS)
+        return list(entry_data.get(CONF_EXCLUSION_PATTERNS, DEFAULT_EXCLUSION_PATTERNS))
 
     def _refresh_exclusion_patterns(self) -> None:
         """Recompile the exclusion patterns when the raw list changed."""
@@ -291,6 +337,107 @@ class AutoFanFeatureManager:
         if raw != self._exclusion_patterns_raw:
             self._exclusion_patterns_raw = raw
             self._exclusion_patterns = compile_exclusion_patterns(raw)
+
+    def _underlying_climate_entity_id(self) -> str | None:
+        """Return the underlying climate entity id driven by this VTherm.
+
+        Read from the VTherm entry data, which lists the underlying entities.
+        That list is not climate-only (a VTherm over a ``switch`` or an
+        ``input_boolean`` is legitimate), so the first ``climate`` entry wins
+        and the thermostat's own entity id is the fallback.
+        """
+        try:
+            entity_ids = self._vtherm.entry_infos.get(CONF_UNDERLYING_ENTITY_IDS) or []
+        except (AttributeError, TypeError):
+            entity_ids = []
+        for entity_id in entity_ids:
+            if isinstance(entity_id, str) and entity_id.startswith(
+                f"{CLIMATE_DOMAIN}."
+            ):
+                return entity_id
+        return getattr(self._vtherm, "entity_id", None)
+
+    def _read_fan_mode_select_entity_raw(self) -> str | None:
+        """Read the declared fan-mode select entity id from the config entry.
+
+        ``None`` when nothing is declared or the entry cannot be reached.
+        """
+        entry_data = self._target_entry_data()
+        if entry_data is None:
+            return None
+        value = entry_data.get(CONF_FAN_MODE_SELECT_ENTITY)
+        return value or None
+
+    def _read_select_state_and_options(
+        self, entity_id: str | None
+    ) -> tuple[str | None, list[str]]:
+        """Read a select entity's state and option list from the state machine.
+
+        Degrades to ``(None, [])`` when the entity is unknown or the state
+        machine cannot be read, which makes the resolver fall back to the
+        climate.
+        """
+        if not entity_id:
+            return None, []
+        try:
+            state = self._hass.states.get(entity_id)
+        except Exception:  # pylint: disable=broad-except
+            return None, []
+        if state is None:
+            return None, []
+        return state.state, list(state.attributes.get("options") or [])
+
+    def _refresh_fan_mode_source(self) -> None:
+        """Resolve the fan modes in force and cache them for this cycle.
+
+        Modelled on ``_refresh_exclusion_patterns()``: the resolution is
+        recomputed at each cycle, so a declared select entity that appears,
+        changes its options or becomes unavailable is picked up without a
+        restart.
+        """
+        select_entity_id = self._read_fan_mode_select_entity_raw()
+        self._fan_mode_select_entity_id = select_entity_id
+        select_state, select_options = self._read_select_state_and_options(
+            select_entity_id
+        )
+        self._fan_mode_source = resolve_fan_mode_source(
+            select_entity_id,
+            select_state,
+            select_options,
+            self._underlying_climate_entity_id(),
+            getattr(self._vtherm, "underlying_fan_modes", None),
+        )
+
+    def _fan_mode_options(self) -> list[str]:
+        """Return the fan modes in force for this cycle."""
+        if self._fan_mode_source is not None:
+            return list(self._fan_mode_source.options)
+        return list(self._vtherm.underlying_fan_modes or [])
+
+    def _fan_mode_destination(self) -> str | None:
+        """Return the entity the selected fan mode must be written to."""
+        if self._fan_mode_source is not None:
+            return self._fan_mode_source.destination
+        return getattr(self._vtherm, "entity_id", None)
+
+    def _fan_mode_select_entity(self) -> str | None:
+        """Return the declared fan-mode select entity id, if any.
+
+        Read from the config entry rather than from the resolved source: the
+        source names whatever supplied the modes this cycle, while this answers
+        what the user configured, which is what decides how to write.
+        """
+        return self._fan_mode_select_entity_id
+
+    def _fan_mode_source_name(self) -> str | None:
+        """Return the entity the fan mode list was read from.
+
+        ``None`` before the first resolution, which the section reports as such
+        rather than inventing an entity.
+        """
+        if self._fan_mode_source is not None:
+            return self._fan_mode_source.source
+        return None
 
     def _bucket(self) -> dict[str, Any]:
         """Return the live entity bucket for this VTherm."""
@@ -305,7 +452,7 @@ class AutoFanFeatureManager:
         (the inactive threshold being the number ``0``).
         """
         numbers = self._bucket()["numbers"]
-        fan_modes = self._vtherm.underlying_fan_modes or []
+        fan_modes = self._fan_mode_options()
         thresholds: dict[str, float | None] = {}
         for fan_mode in fan_modes:
             entity = numbers.get(fan_mode)
@@ -315,7 +462,7 @@ class AutoFanFeatureManager:
 
     def _rest_mode(self) -> str | None:
         """Return the effective rest fan mode."""
-        fan_modes = self._vtherm.underlying_fan_modes or []
+        fan_modes = self._fan_mode_options()
         select = self._bucket()["select"]
         if select is not None and select.current_option in fan_modes:
             return select.current_option
@@ -380,8 +527,8 @@ class AutoFanFeatureManager:
         return max(0, int(remaining.total_seconds()))
 
     async def _evaluate(self) -> bool:
-        """Evaluate the selection and apply it to the underlying if needed."""
-        fan_modes = self._vtherm.underlying_fan_modes or []
+        """Evaluate the selection and apply it to the driven entity if needed."""
+        fan_modes = self._fan_mode_options()
         if not fan_modes or not self._enabled():
             return False
 
@@ -397,6 +544,7 @@ class AutoFanFeatureManager:
         self._last_target_temperature = target
         thresholds = self._current_thresholds()
         rest_mode = self._rest_mode()
+        destination = self._fan_mode_destination()
         hvac_mode = self._vtherm.vtherm_hvac_mode
         # Decided before the destination is known: the guard and a normal
         # release can both return the rest mode, so the reason cannot be read
@@ -418,9 +566,11 @@ class AutoFanFeatureManager:
         delay = self._min_delay()
 
         _LOGGER.debug(
-            "%s - evaluate dtemp=%.2f current=%.2f thresholds=%s rest=%s "
-            "hvac=%s hysteresis=%.2f min_delay=%d -> %s",
+            "%s - evaluate source=%s destination=%s dtemp=%.2f current=%.2f "
+            "thresholds=%s rest=%s hvac=%s hysteresis=%.2f min_delay=%d -> %s",
             self,
+            self._fan_mode_source_name(),
+            destination,
             dtemp,
             current,
             thresholds,
@@ -449,7 +599,9 @@ class AutoFanFeatureManager:
             else:
                 return False
 
-        if selected == self._last_sent_fan_mode:
+        # The pair, not the mode alone: after a source switch the same mode
+        # string still has to be written to the entity that now drives it.
+        if (selected, destination) == self._last_sent_pair:
             # The gap no longer asks for anything else: whatever the delay was
             # holding back is no longer pending.
             self._withheld_fan_mode = None
@@ -473,14 +625,50 @@ class AutoFanFeatureManager:
 
         self._withheld_fan_mode = None
         self._withheld_remaining_seconds = None
+
+        if destination is None:
+            # Nothing to drive: the climate exposes no mode and no select
+            # supplied one.
+            return False
+        if destination == self._fan_mode_select_entity():
+            # The declared source is the destination, so its own domain is the
+            # one to call: `select` and `input_select` expose the same service
+            # and the same `option` field, and calling `select` on an
+            # `input_select` id would raise a service-not-found the mode would
+            # never recover from.
+            try:
+                await self._hass.services.async_call(
+                    destination.split(".", 1)[0],
+                    SERVICE_SELECT_OPTION,
+                    {"entity_id": destination, ATTR_OPTION: selected},
+                    blocking=True,
+                )
+            except (ServiceNotFound, HomeAssistantError) as err:
+                # The mode was not applied: do not record it as sent and do not
+                # claim it in the event log. Stamping the clock still spaces the
+                # retries at the minimum delay instead of every cycle.
+                self._last_change_at = now
+                _LOGGER.warning(
+                    "%s - could not set fan mode '%s' on '%s': %s",
+                    self,
+                    selected,
+                    destination,
+                    err,
+                )
+                return False
+        elif fan_modes:
+            await self._vtherm.async_set_underlying_fan_mode(selected)
+        else:
+            return False
+
         write_event_log(
             _LOGGER,
             self._vtherm,
-            f"Auto fan: setting underlying fan mode to '{selected}' "
+            f"Auto fan: setting fan mode to '{selected}' on '{destination}' "
             f"because delta temp is {dtemp:.2f}",
         )
-        await self._vtherm.async_set_underlying_fan_mode(selected)
         self._last_sent_fan_mode = selected
+        self._last_sent_pair = (selected, destination)
         self._last_change_at = now
         self._update_sensor(selected)
         return True
@@ -510,6 +698,32 @@ class AutoFanFeatureManager:
         except (KeyError, AttributeError):
             return None
 
+    def reset_entities(self) -> None:
+        """Forget every entity created so far.
+
+        The manager is owned by the VTherm, not by the plugin config entry, so
+        it outlives a reload of that entry. The platforms are destroyed on
+        unload and take their entities with them, while this instance keeps its
+        created flags. Without this reset the next cycle would believe the
+        entities still exist and never recreate them, leaving the VTherm with
+        no control to write a configuration to.
+
+        A reload of the VTherm itself builds a new manager and does not need
+        this; a reload of the plugin entry does.
+        """
+        self._created_number_fan_modes.clear()
+        self._rest_select_created = False
+        self._switch_created = False
+        self._sensor_created = False
+        self._hysteresis_created = False
+        self._min_delay_created = False
+        # Emptied in place: the platforms write into this mapping through
+        # ``entity_bucket`` and would otherwise publish into a discarded one.
+        snapshot = empty_entity_bucket()
+        bucket = entity_bucket(self._hass, self._vtherm.unique_id)
+        bucket.clear()
+        bucket.update(snapshot)
+
     def ensure_entities(self) -> None:
         """Create the auto fan entities as soon as they can be created.
 
@@ -517,13 +731,16 @@ class AutoFanFeatureManager:
         modes and are created as soon as their platform callbacks are
         available. The hysteresis and minimum-delay numbers do not depend on
         the fan modes either, so they are created at the same time. The
-        threshold numbers and the rest select are created once the underlying
-        fan_modes are available. This is called at each cycle so the entities
-        self-heal when the underlying publishes (or changes) its fan_modes
-        later, and the threshold numbers are reconciled against the exclusion
-        patterns.
+        threshold numbers and the rest select are created once the fan modes
+        are available, from the declared select entity or from the underlying
+        climate. This is called at each cycle so the entities self-heal when
+        either publishes (or changes) its fan modes later, and the threshold
+        numbers are reconciled against the exclusion patterns.
         """
         self._refresh_exclusion_patterns()
+        # Resolve the fan modes before the guard below: a declared select entity
+        # is what makes them available when the climate exposes none.
+        self._refresh_fan_mode_source()
         self._adopt_live_entities()
 
         registry = add_entities_registry(self._hass).get(self._vtherm.unique_id)
@@ -542,7 +759,7 @@ class AutoFanFeatureManager:
         if number_cb is not None:
             self._create_settings_numbers(number_cb)
 
-        fan_modes = self._vtherm.underlying_fan_modes or []
+        fan_modes = self._fan_mode_options()
         if not fan_modes:
             return
 

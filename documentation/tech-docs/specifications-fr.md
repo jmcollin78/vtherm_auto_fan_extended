@@ -3,6 +3,8 @@ Ce fichier contient les spécifications du plugin `vtherm_auto_fan_extended`. Ce
 
 # Problème à résoudre
 Les intégrations de type `climate` dans Home Assistant possèdent des fonctions pour changer le fan mode. La liste des `fan_modes` possibles est définie par un attribut du `climate` nommé `fan_modes`.
+
+Certains équipements **externalisent** cette liste : le `climate` n'expose alors aucun `fan_modes` utilisable, et les vitesses sont exposées par une entité `select` ou `input_select` séparée, dont les `options` constituent la liste des modes et dont le service `select_option` du même domaine porte le changement. Le plugin accepte ce cas de figure via un réglage facultatif (voir §Configuration) : si une telle entité est déclarée, sa liste d'`options` **remplace** celle du `climate` sous-jacent, et les écritures lui sont adressées.
 La difficulté est que cette liste de `fan_modes` n'est pas normalisée. Certains équipements peuvent avoir cette liste de valeurs possibles :
 ```
 fan_modes:
@@ -39,7 +41,7 @@ Le principe retenu abandonne le mapping figé au profit d'un **seuil de déclenc
 
 ### Modèle de données (entités créées par VTherm)
 
-Pour chaque `VTherm` éligible (scope `over_climate` exposant des `fan_modes`), le plugin crée les entités suivantes :
+Pour chaque `VTherm` éligible (scope `over_climate`, dès lors que la liste effective des `fan_modes` est non vide — celle du `climate` sous-jacent ou, si une entité `select` ou `input_select` est déclarée, celle de cette entité), le plugin crée les entités suivantes :
 
 1. **Un `number` de seuil par `fan_mode` participant.**
    - Nommage : `number.<vtherm>_fan_mode_threshold_<fan_mode>` (ou approchant, après slug des caractères spéciaux).
@@ -51,7 +53,7 @@ Pour chaque `VTherm` éligible (scope `over_climate` exposant des `fan_modes`), 
 
 2. **Un `select` « mode de repos ».**
    - Désigne le `fan_mode` à appliquer lorsque `|écart|` est **sous tous les seuils actifs** (écart faible : rien à brasser).
-   - Ne liste que les `fan_modes` réellement disponibles sur l'équipement.
+   - Ne liste que les `fan_modes` réellement disponibles sur l'équipement (liste effective : celle de l'entité `select` ou `input_select` déclarée, sinon celle du `climate` sous-jacent).
    - Défaut si l'utilisateur n'a rien choisi : `off` ou `auto` s'ils existent, sinon le premier `fan_mode` de la liste.
 
 3. **Un `switch` « Activer l'auto-fan ».**
@@ -59,7 +61,7 @@ Pour chaque `VTherm` éligible (scope `over_climate` exposant des `fan_modes`), 
    - Lorsqu'il est sur `off`, le manager n'agit plus sur le `fan_mode` du sous-jacent.
 
 4. **Un `sensor` « `fan_mode` courant ».**
-   - Expose le **`fan_mode` réellement envoyé** au sous-jacent par le manager (`sent_fan_mode`).
+   - Expose le **`fan_mode` réellement envoyé** au sous-jacent par le manager (`sent_fan_mode`). « Sous-jacent » désigne ici **l'entité pilotée** : l'entité `select` ou `input_select` déclarée si elle fournit la liste, sinon le `climate` sous-jacent.
    - **Sans `entity_category`** (ni CONFIG ni DIAGNOSTIC) et rattaché au device du VTherm : il apparaît ainsi dans la section « Capteurs » des entités du VTherm.
    - `RestoreSensor` : conserve/restaure la dernière valeur envoyée. Lorsque l'auto-fan est désactivé (`switch` sur `off`), le sensor **conserve la dernière valeur envoyée** (il n'est pas remis à zéro).
    - Activé par défaut.
@@ -164,7 +166,11 @@ EXTRA_FAN_MODES = [
 La configuration se fait par entrée d'intégration, **une par VTherm cible** :
 
 1. **VTherm cible** (`target_vtherm_unique_id`) : l'entité `climate` du VTherm `over_climate` à piloter.
-2. **Liste d'expressions régulières d'exclusion** (`exclusion_patterns`) : motifs (regex) déterminant les `fan_modes` **non-participants** (pour lesquels aucun `number` de seuil n'est créé). Un `fan_mode` est exclu dès qu'**au moins un** motif le matche **entièrement** (`re.fullmatch`, insensible à la casse).
+2. **Entité `select` ou `input_select` facultative des `fan_modes`** (`fan_mode_select_entity`) : entité `select` ou `input_select` dont les `options` **remplacent** la liste des `fan_modes` du `climate` sous-jacent, et à laquelle les changements de vitesse sont alors adressés. Ce réglage est **placé avant** la liste d'exclusion, dans le ConfigFlow comme dans la carte de configuration du dashboard.
+   - **Laissé vide** → le comportement historique s'applique : la liste vient du `climate` sous-jacent et les écritures passent par l'accès fan de l'interface runtime.
+   - **Déclaré** → la liste effective et la cible d'écriture deviennent cette entité, et le service appelé est `select.select_option` ou `input_select.select_option` selon le domaine de l'entité déclarée.
+   - **Déclaré mais inutilisable** (état `unavailable`/`unknown`, ou `options` vides) → repli sur le `climate` sous-jacent, sans erreur : ni la liste ni la cible d'écriture ne changent.
+3. **Liste d'expressions régulières d'exclusion** (`exclusion_patterns`) : motifs (regex) déterminant les `fan_modes` **non-participants** (pour lesquels aucun `number` de seuil n'est créé). Un `fan_mode` est exclu dès qu'**au moins un** motif le matche **entièrement** (`re.fullmatch`, insensible à la casse).
 
 **Valeur par défaut** de la liste d'exclusion :
 
@@ -216,7 +222,7 @@ flowchart TD
    - `hvac_mode == OFF` → **repos**.
 3. Sélection du `fan_mode` : parmi les modes dont le **seuil est strictement positif**, retenir celui dont le seuil est le **plus grand parmi ceux `≤ |dtemp|`**.
 4. Si **aucun** seuil actif n'est `≤ |dtemp|` (écart trop faible), appliquer le **mode de repos** (`select`).
-5. N'envoyer le `fan_mode` au sous-jacent **que s'il diffère** du dernier `fan_mode` envoyé (évite le renvoi inutile).
+5. N'envoyer le `fan_mode` au sous-jacent **que si le couple (mode, entité pilotée) diffère** du dernier couple envoyé : cela évite le renvoi inutile, tout en ré-émettant le même mode lorsqu'un changement de source fait basculer l'entité pilotée (par exemple une entité `select` ou `input_select` déclarée devenue disponible).
 
 ### Exemple concret
 
@@ -244,15 +250,17 @@ Le mode de repos (`off`) n'a pas de `number` de seuil (il est exclu), ce qui est
 
 ### Observabilité
 
-Des logs à différents niveaux facilitent le debug de la fonction. En particulier, un log utilisant `write_event_log` est émis à chaque changement de `fan_mode` provoqué par le manager (activation ou retour au repos), avec la valeur de l'écart qui a motivé la décision.
+Des logs à différents niveaux facilitent le debug de la fonction. En particulier, un log utilisant `write_event_log` est émis à chaque changement de `fan_mode` provoqué par le manager (activation ou retour au repos), avec la valeur de l'écart qui a motivé la décision et **le nom de l'entité pilotée** (l'entité `select` ou `input_select` déclarée si elle fournit la liste, sinon le `climate` sous-jacent). Un envoi refusé par l'entité pilotée ne produit **aucun** événement : le message n'est journalisé qu'après le succès de la commande.
 
 ### Cas limites
 
 - **Aucun seuil défini (tous à 0)** : l'auto-fan applique en permanence le mode de repos.
-- **`underlying_fan_modes` vide au démarrage** : le sous-jacent n'a pas encore publié ses `fan_modes`. Le manager retente le calcul du mapping à chaque cycle via `refresh_state` (self-heal) jusqu'à ce que la liste soit disponible.
+- **Liste effective vide au démarrage** (`underlying_fan_modes` vide, ou `options` de l'entité déclarée pas encore publiées) : le sous-jacent n'a pas encore publié ses `fan_modes`. Le manager retente le calcul du mapping à chaque cycle via `refresh_state` (self-heal) jusqu'à ce que la liste soit disponible.
 - **`fan_mode` disparu après reconfiguration de l'équipement** : un seuil (ou le mode de repos) référence un `fan_mode` qui n'existe plus. Son `number` de seuil est supprimé ; le manager ignore ce mode et retombe sur le repos / un mode valide, avec un log d'avertissement.
 - **Modification de la liste d'exclusion** (via reconfigure) : l'entrée est rechargée et les `number` sont réconciliés — suppression des modes devenus exclus (**valeur perdue, comportement assumé**), création des modes devenus participants (valeur par défaut).
 - **`select` de repos non renseigné** : appliquer le défaut (`off`/`auto` si présents, sinon premier `fan_mode`).
+- **Entité `select` ou `input_select` de `fan_modes` déclarée mais inutilisable** (état `unavailable`/`unknown`, ou `options` vides) : repli silencieux sur le `climate` sous-jacent — la liste effective et la cible d'écriture redeviennent celles du `climate`. Le retour de l'entité à un état utilisable fait rebasculer la source, et le mode courant est alors ré-émis vers la nouvelle cible même s'il est inchangé.
+- **Entité `select` ou `input_select` de `fan_modes` déclarée face à un `climate` sans `fan_modes`** : cas nominal de l'externalisation. La liste effective vient de l'entité déclarée, les `number` de seuil sont créés d'après elle, et `is_configured` reste vrai tant que cette liste est non vide.
 - **Montée retenue par le délai, puis verrouillée par l'hystérésis** (limitation connue, assumée) : **effet** — une montée que le délai minimum retient n'est pas rejouée ensuite ; l'hystérésis conserve alors le `fan_mode` bas déjà appliqué et le ventilateur y reste, même si l'écart justifierait mieux. **Mitigation** — laisser l'un des deux réglages (hystérésis ou délai minimum) à `0` supprime l'interaction, puisque chacun redevient un no-op strict.
 
 ### Notes d'implémentation

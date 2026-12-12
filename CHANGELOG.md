@@ -12,6 +12,135 @@ its section is dated and moved here from `[Unreleased]`.
 
 ## [Unreleased]
 
+## [1.2.0-beta1] — 2026-12-12
+
+### Added
+
+- **Dedicated vs. central configuration scope on the dashboard card.** When an
+  `over_climate` VTherm has no dedicated Auto Fan `ConfigEntry`, the card now
+  states that it uses the central configuration, renders all fields read-only,
+  and offers a button to personalise the thermostat immediately (creating its
+  dedicated `ConfigEntry` via the new `vtherm_auto_fan_extended/config/scope`
+  WebSocket command). When another entry exists, a dedicated thermostat can also
+  revert to the central configuration; removing the sole remaining entry is
+  refused with `last_config_entry`.
+- **Optional fan-mode source entity.** A climate may keep its fan speeds in a
+  separate `select` entity instead of publishing `fan_modes`, which until now
+  locked the auto fan out of it. A new optional `Fan-mode source entity` setting
+  declares that entity, in the native config flow and in the dashboard
+  configuration card, where it sits before the exclusion patterns. When it is
+  declared and usable, its `options` **replace** the `fan_modes` of the
+  underlying climate; everything downstream works on that list unchanged — the
+  exclusion patterns, the per-`fan_mode` thresholds, the rest-mode select,
+  hysteresis, the minimum delay and the coherence guards.
+- **The list is re-read every cycle.** The declared select's `options` are read
+  from the entity on each evaluation, so a list that appears, changes or empties
+  is followed with no reload and no configuration change. A select that reports
+  `unavailable` or `unknown`, or that publishes an empty option list, is not
+  used: the cycle falls back to the underlying climate and the reported source
+  says which entity supplied the modes, so a deliberate fallback is
+  distinguishable from a configuration that never declared a select.
+- **The command follows the list.** The selected mode is written to the entity
+  that supplied it — the `select_option` service of the declared entity's own
+  domain, or the climate's own fan-mode command when the modes came from the
+  climate. No
+  fan-mode command is sent to a climate that exposes none, and a select write
+  that fails is logged without being recorded as sent or claimed in the event
+  log.
+- **The `auto_fan` section gained two keys** — `fan_mode_source` and
+  `fan_mode_destination` — naming the entity the modes came from and the one the
+  command is written to. Both are declared unconditionally, so a consumer can
+  tell an unknown value from a missing key. They name the same entity today and
+  are published apart so a later split stays a local change.
+- **The configuration card can edit the setting.** The WebSocket contract serves
+  it as a new `entity` field kind carrying its domain filter, so the picker and
+  the native form restrict to the same domain from a single source.
+
+### Changed
+
+- **The fan-mode source entity may be a `select` or an `input_select`.** Home
+  Assistant's `input_select` publishes the same read model as a `select` — the
+  current option as the state, the list in `options` — and offers a
+  `select_option` service of the same shape, so it is accepted everywhere the
+  setting is entered: the native config flow and the card's picker now offer
+  both domains. The write path derives the service domain from the declared
+  entity instead of hard-coding `select.select_option`, which also fixes a
+  latent bug: an `input_select` stored in an entry was written to with
+  `select.select_option` and silently ignored. Entries that declare no entity,
+  or a `select`, behave exactly as before.
+- **The general settings are drawn on two rows.** `Fan-mode source entity`,
+  `Hysteresis` and `Minimum delay` keep sharing the first row, and the exclusion
+  patterns take a full-width row of their own below them instead of being the
+  last cell of the same grid. Each pattern is now an input block of its own,
+  three blocks per line, with a compact cross (`×`) delete button per block and
+  an action that appends an empty one; the setting is still a list of strings
+  and the payload it sends is unchanged — blank blocks are dropped and an
+  emptied list is saved as `[]`, so clearing every pattern stays possible. The
+  patterns used to share one multi-line control, which grew with the list and
+  left the settings beside it floating.
+- **The card says when the fan modes it shows are still the saved ones.** The
+  per-`fan_mode` thresholds and the rest-mode list are reconciled from the saved
+  configuration, so changing `Fan-mode source entity` cannot refresh them before
+  a save. While the draft names another entity than the saved one, the card says
+  so next to the field and shows, read-only, the modes that entity offers right
+  now — its `options` when it is usable, otherwise the `fan_modes` of the
+  underlying climate, which is the fallback the plugin itself applies. Nothing
+  is sent, no field is created, and the indication goes away at the next save or
+  discard.
+- **The three settings of the first row line up.** Home Assistant draws the
+  label of an entity picker above the picker but the label of a box-mode number
+  inside its box, so the first row of the card started one label-height apart
+  for `Fan-mode source entity` and for `Hysteresis` and `Minimum delay`. The card
+  now draws a title above each of the three, with the metrics of Home
+  Assistant's own labels, and the three controls share one top edge. The titles
+  reuse the field labels and are not headings, so the card still exposes the same
+  three sections.
+- **A climate without `fan_modes` is no longer inert.** The auto fan reports
+  itself as configured from the effective fan-mode list rather than from the
+  climate's own, so a select that supplies the modes is enough, and its entities
+  are created or healed as soon as either source provides modes. The scope test
+  is unchanged: `over_climate` thermostats only.
+
+### Fixed
+
+- **Live entities are rebound when the target VTherm is reloaded (#11, fixes
+  #6).** Reloading a VTherm config entry creates a new `AutoFanFeatureManager`;
+  `ensure_entities()` now adopts and rebinds the live entities already in
+  `entity_bucket()` instead of trying to recreate them with duplicate unique
+  IDs.
+- **Saving without a dedicated config entry is refused explicitly.** Calling
+  `config/save` for a thermostat that has no dedicated `ConfigEntry` now returns
+  a `no_config_entry` error instead of silently discarding entry-level settings.
+- **A saved setting is no longer reported as stored when nothing could hold
+  it.** The `config/save` command now answers `saved: false` with a
+  `not_applied` code per field when the batch named a setting whose control does
+  not exist for that thermostat, instead of a blanket success that reverted on
+  the next read. The card shows `This setting has no control to be applied to
+  yet.` under the field and keeps what was typed.
+- **Saving a configuration reloads the right VTherm again.** The reload now
+  joins the target `unique_id` to its VTherm config entry through the entity
+  registry: the previous comparison of `entry.unique_id` never matched, so a
+  save updated the entry but the thermostat kept the old configuration and every
+  value appeared to be lost.
+- **A reloaded plugin entry recreates its entities cleanly.** The feature
+  manager is owned by the VTherm and outlives a reload of the plugin config
+  entry, so the unload now clears its created flags, empties its entity bucket
+  in place and drops the `async_add_entities` callbacks of the unloaded
+  platforms. Entity removal also checks slot ownership before clearing
+  `entity_bucket` so a deferred removal cannot wipe out a newer entity.
+- **No configuration field is drawn as required.** The card left the `required`
+  flag of Home Assistant's selector unbound, and that control defaults it to on,
+  so every field carried a required marker and the entity picker hid its clear
+  button once a value was stored — which left a declared fan-mode select entity
+  with no way out of the card. The flag is now bound to off explicitly, so the
+  marker is gone and a stored entity can be cleared and saved away.
+
+**Backward compatibility.** An entry that declares no select behaves exactly as
+before: the underlying climate's `fan_modes` are the list, the climate receives
+the command, and the two new keys name the climate once the first cycle has run.
+No migration is needed — the datum is optional and clearing the setting removes
+it from the entry.
+
 ## [1.1.0] — 2026-12-09
 
 ### Added
@@ -157,7 +286,8 @@ never applied. Keep one of the two settings at `0` when this matters.
   Thermostat, with one threshold number entity per fan mode.
 - Configurable fan mode exclusion list.
 
-[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.2.0-beta1...HEAD
+[1.2.0-beta1]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.1.0...v1.2.0-beta1
 [1.1.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.2...v1.0.0
 [0.1.2]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.1...0.1.2

@@ -18,10 +18,12 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 
 from .const import (
     CONF_EXCLUSION_PATTERNS,
+    CONF_FAN_MODE_SELECT_ENTITY,
     CONF_TARGET_VTHERM,
     DEFAULT_AUTO_FAN_ENABLED,
     DEFAULT_EXCLUSION_PATTERNS,
@@ -31,19 +33,24 @@ from .const import (
     DOMAIN,
     ERR_INVALID_REGEX,
     ERR_INVALID_TYPE,
+    ERR_LAST_CONFIG_ENTRY,
     ERR_OUT_OF_RANGE,
     ERR_UNKNOWN_FIELD,
     FIELD_ENABLED,
     FIELD_EXCLUSION_PATTERNS,
+    FIELD_FAN_MODE_SELECT_ENTITY,
     FIELD_HYSTERESIS,
     FIELD_MIN_DELAY,
     FIELD_REST_MODE,
     FIELD_THRESHOLD_PREFIX,
+    FAN_MODE_SOURCE_DOMAINS,
     HYSTERESIS_MAX_CELSIUS,
     HYSTERESIS_MAX_FAHRENHEIT,
     HYSTERESIS_MIN,
     MIN_DELAY_MAX,
     MIN_DELAY_MIN,
+    SCOPE_DEDICATED,
+    SCOPE_GLOBAL,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
@@ -88,7 +95,10 @@ class EffectiveConfig:
     ``values`` is keyed by the field keys the card edits, so a field and its
     value always travel together. ``fan_modes`` holds the rest-mode choices,
     which the card must not invent either. ``is_fahrenheit`` names the runtime
-    temperature unit, which the hysteresis bounds follow.
+    temperature unit, which the hysteresis bounds follow. ``scope`` tells
+    whether a dedicated config entry owns the settings or the thermostat runs
+    on the central defaults, and ``can_revert`` tells whether removing the
+    dedicated entry would leave the integration loaded.
     """
 
     thermostat: str
@@ -96,6 +106,32 @@ class EffectiveConfig:
     values: dict[str, Any]
     fan_modes: tuple[str, ...]
     is_fahrenheit: bool = False
+    scope: str = SCOPE_GLOBAL
+    can_revert: bool = False
+
+
+class ConfigStoreError(Exception):
+    """A refused operation, carrying a stable code the frontend translates."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True, slots=True)
+class SaveOutcome:
+    """What one save left behind.
+
+    ``effective`` is the configuration as it can now be read. ``not_applied``
+    names the fields of the batch that had no entity to receive them: their
+    value is valid, so they are not refused, but nothing holds them, and a save
+    that reports a success for them would tell the user a setting was stored
+    while the control that carries it is missing.
+    """
+
+    effective: EffectiveConfig
+    not_applied: tuple[str, ...] = ()
 
 
 def _config_entries(hass: Any) -> list[Any]:
@@ -153,6 +189,19 @@ def _stored_patterns(entry: Any) -> list[str]:
     if entry is None:
         return list(DEFAULT_EXCLUSION_PATTERNS)
     return list(entry.data.get(CONF_EXCLUSION_PATTERNS, DEFAULT_EXCLUSION_PATTERNS))
+
+
+def _stored_select_entity(entry: Any) -> str | None:
+    """Return the declared fan-mode select entity, or ``None``.
+
+    The setting is optional, so an entry that never declared one has no key at
+    all. ``None`` is the answer the manager resolves too: no select means the
+    underlying climate supplies the modes.
+    """
+    if entry is None:
+        return None
+    value = entry.data.get(CONF_FAN_MODE_SELECT_ENTITY)
+    return value if isinstance(value, str) and value else None
 
 
 def _enabled_value(bucket: dict[str, Any]) -> bool:
@@ -230,13 +279,17 @@ def resolve_effective(hass: Any, vtherm_uid: str) -> EffectiveConfig:
             float(value) if value is not None else None
         )
     values[FIELD_EXCLUSION_PATTERNS] = _stored_patterns(entry)
+    values[FIELD_FAN_MODE_SELECT_ENTITY] = _stored_select_entity(entry)
 
+    entries = _config_entries(hass)
     return EffectiveConfig(
         thermostat=vtherm_uid,
         entry_id=entry.entry_id if entry is not None else None,
         values=values,
         fan_modes=tuple(fan_modes),
         is_fahrenheit=_is_fahrenheit(hass),
+        scope=SCOPE_DEDICATED if entry is not None else SCOPE_GLOBAL,
+        can_revert=entry is not None and len(entries) > 1,
     )
 
 
@@ -302,6 +355,25 @@ def _check_min_delay(value: Any) -> str | None:
     return None
 
 
+def _check_select_entity(value: Any) -> str | None:
+    """Return the error code for a fan-mode source entity, or ``None``.
+
+    The setting is optional, so ``None`` clears it and is valid. Anything else
+    must name an entity of a fan-mode source domain: the value is an entity id
+    the manager will read its options from, and a ``climate.*`` id would be read
+    as a source that never exists. The domain is checked by string split because
+    the entity is not required to exist yet when the setting is saved.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return ERR_INVALID_TYPE
+    domain, _, object_id = value.partition(".")
+    if object_id and domain in FAN_MODE_SOURCE_DOMAINS:
+        return None
+    return ERR_INVALID_TYPE
+
+
 def validate_values(
     changes: dict[str, Any], effective: EffectiveConfig
 ) -> dict[str, str]:
@@ -338,6 +410,8 @@ def validate_values(
                 if isinstance(value, str) and value in effective.fan_modes
                 else ERR_OUT_OF_RANGE
             )
+        elif key == FIELD_FAN_MODE_SELECT_ENTITY:
+            error = _check_select_entity(value)
         else:
             error = (
                 None
@@ -388,70 +462,192 @@ def _validate_participants(
 # ---------------------------------------------------------------------------
 
 
-def _publish(entity: Any, attribute: str, value: Any) -> None:
+def _publish(entity: Any, attribute: str, value: Any) -> bool:
     """Write one entity attribute and publish it.
 
     The ``_attr_*`` assignment is the write the entity's own setter performs, and
     it cannot fail once the batch is validated. A missing entity means the
     setting has no control right now, which is not an error: the pattern that
-    removed it is in the same batch.
+    removed it is in the same batch. It does mean nothing holds the value, so
+    the caller is told so instead of believing the write landed.
     """
     if entity is None:
-        return
+        return False
     setattr(entity, attribute, value)
     write_state = getattr(entity, "async_write_ha_state", None)
     if write_state is not None:
         write_state()
+    return True
 
 
-async def apply_values(
+async def save_values(
     hass: HomeAssistant, thermostat: str, changes: dict[str, Any]
-) -> EffectiveConfig:
+) -> SaveOutcome:
     """Write a batch that :func:`validate_values` has already accepted.
 
     The order is deliberate. Entity values are written first because they cannot
-    fail once validated. The patterns go into the entry last, and merging
-    ``entry.data`` is what keeps the target: the entry data holds both the target
-    and the patterns, so a bare ``data={...}`` would drop the target and orphan
-    the settings.
+    fail once validated. The settings that live on the entry go in last and in a
+    single ``async_update_entry``: the entry data holds the target as well as the
+    settings, so a bare ``data={...}`` would drop the target and orphan the
+    configuration, and two separate writes would reload the integration twice for
+    one save.
 
-    A pattern change reloads the integration, which reconciles the threshold
+    Clearing the select removes its key rather than storing ``None``. The
+    setting is optional, and an entry that never declared a select must look the
+    same as one whose select was just withdrawn.
+
+    An entry-data change reloads the integration, which reconciles the threshold
     entities and re-evaluates everything, so the manager is not refreshed a
-    second time here. When the patterns did not change no reload happens, and the
+    second time here. When no entry data changed no reload happens, and the
     manager is refreshed exactly once for the whole batch — not once per field.
+
+    The fields that found no entity are returned rather than dropped silently:
+    the caller reports the save as written only for the fields that were.
     """
     entry = target_entry(hass, thermostat)
     bucket = entity_bucket(hass, thermostat)
-    patterns_changed = (
-        entry is not None
-        and FIELD_EXCLUSION_PATTERNS in changes
-        and list(changes[FIELD_EXCLUSION_PATTERNS]) != _stored_patterns(entry)
-    )
+    not_applied: list[str] = []
 
     for key, value in changes.items():
         fan_mode = _threshold_fan_mode(key)
+        written = True
         if fan_mode is not None:
-            _publish(bucket["numbers"].get(fan_mode), "_attr_native_value", float(value))
+            written = _publish(
+                bucket["numbers"].get(fan_mode), "_attr_native_value", float(value)
+            )
         elif key == FIELD_REST_MODE:
-            _publish(bucket["select"], "_attr_current_option", value)
+            written = _publish(bucket["select"], "_attr_current_option", value)
         elif key == FIELD_ENABLED:
-            _publish(bucket["switch"], "_attr_is_on", value)
+            written = _publish(bucket["switch"], "_attr_is_on", value)
         elif key == FIELD_HYSTERESIS:
-            _publish(bucket.get("hysteresis"), "_attr_native_value", float(value))
+            written = _publish(
+                bucket.get("hysteresis"), "_attr_native_value", float(value)
+            )
         elif key == FIELD_MIN_DELAY:
-            _publish(bucket.get("min_delay"), "_attr_native_value", int(value))
+            written = _publish(
+                bucket.get("min_delay"), "_attr_native_value", int(value)
+            )
+        if not written:
+            not_applied.append(key)
 
-    if patterns_changed:
-        hass.config_entries.async_update_entry(
-            entry,
-            data={
-                **entry.data,
-                CONF_EXCLUSION_PATTERNS: list(changes[FIELD_EXCLUSION_PATTERNS]),
-            },
-        )
+    data = _merged_entry_data(entry, changes)
+
+    if data is not None:
+        hass.config_entries.async_update_entry(entry, data=data)
     else:
         manager = get_manager(hass, thermostat)
         if manager is not None:
             await manager.on_config_changed()
 
-    return resolve_effective(hass, thermostat)
+    return SaveOutcome(
+        effective=resolve_effective(hass, thermostat),
+        not_applied=tuple(not_applied),
+    )
+
+
+async def apply_values(
+    hass: HomeAssistant, thermostat: str, changes: dict[str, Any]
+) -> EffectiveConfig:
+    """Write a batch and return the configuration now in effect."""
+    outcome = await save_values(hass, thermostat, changes)
+    return outcome.effective
+
+
+def _merged_entry_data(entry: Any, changes: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the entry data a batch asks for, or ``None`` when nothing changed.
+
+    ``None`` is the answer for a batch that touches no stored setting, and it is
+    also the answer for one that sets every stored setting to what it already
+    is: reloading the integration for a no-op save would restart the thermostat
+    for nothing.
+    """
+    if entry is None:
+        return None
+
+    data = dict(entry.data)
+    changed = False
+
+    if FIELD_EXCLUSION_PATTERNS in changes:
+        patterns = list(changes[FIELD_EXCLUSION_PATTERNS])
+        if patterns != _stored_patterns(entry):
+            data[CONF_EXCLUSION_PATTERNS] = patterns
+            changed = True
+
+    if FIELD_FAN_MODE_SELECT_ENTITY in changes:
+        submitted = changes[FIELD_FAN_MODE_SELECT_ENTITY]
+        if _stored_select_entity(entry) != submitted:
+            if submitted is None:
+                data.pop(CONF_FAN_MODE_SELECT_ENTITY, None)
+            else:
+                data[CONF_FAN_MODE_SELECT_ENTITY] = submitted
+            changed = True
+
+    return data if changed else None
+
+
+# ---------------------------------------------------------------------------
+# Dedicated entry lifecycle
+# ---------------------------------------------------------------------------
+
+
+def _new_dedicated_entry(vtherm_uid: str, title: str) -> ConfigEntry:
+    """Build a dedicated config entry seeded with the default patterns."""
+    return ConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_TARGET_VTHERM: vtherm_uid,
+            CONF_EXCLUSION_PATTERNS: list(DEFAULT_EXCLUSION_PATTERNS),
+        },
+        options={},
+        title=title,
+        unique_id=f"{DOMAIN}-{vtherm_uid}",
+        source="user",
+        minor_version=1,
+        version=1,
+        discovery_keys={},
+        subentries_data=None,
+    )
+
+
+async def async_create_dedicated_entry(
+    hass: HomeAssistant,
+    vtherm_uid: str,
+    title: str,
+) -> ConfigEntry:
+    """Create and add the dedicated config entry of a VTherm.
+
+    Idempotent: if the thermostat already has a dedicated entry, it is returned
+    as is. Adding the entry triggers ``async_setup_entry``, which forwards the
+    platforms and creates the entities for the target VTherm.
+    """
+    existing = target_entry(hass, vtherm_uid)
+    if existing is not None:
+        return existing
+
+    entry = _new_dedicated_entry(vtherm_uid, title)
+    await hass.config_entries.async_add(entry)
+    return entry
+
+
+async def async_remove_dedicated_entry(
+    hass: HomeAssistant,
+    vtherm_uid: str,
+) -> bool:
+    """Remove the dedicated config entry of a VTherm, returning to defaults.
+
+    Refuses to remove the sole remaining entry of the integration: unloading
+    the last entry withdraws the factory, dashboard plugin and WebSocket
+    commands for every thermostat.
+    """
+    entry = target_entry(hass, vtherm_uid)
+    if entry is None:
+        return False
+    if len(_config_entries(hass)) <= 1:
+        raise ConfigStoreError(
+            ERR_LAST_CONFIG_ENTRY,
+            "Cannot remove the only configuration entry of the integration",
+        )
+    await hass.config_entries.async_remove(entry.entry_id)
+    return True
+
+

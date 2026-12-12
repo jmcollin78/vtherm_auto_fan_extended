@@ -14,14 +14,28 @@ wiring to the feature manager.
 The plugin SHALL create a single `select` entity holding the `fan_mode` applied
 when no threshold is reached.
 
-Its options SHALL be exactly the `fan_modes` currently exposed by the underlying
-climate, and it SHALL be a restorable config entity bound to the VTherm device.
-A restored option SHALL be kept only when it is still an available `fan_mode`.
+Its options SHALL be exactly the fan modes currently available to the auto fan,
+whatever source supplies them, and it SHALL be a restorable config entity bound
+to the VTherm device. A restored option SHALL be kept only when it is still an
+available `fan_mode`.
 
 #### Scenario: Options follow the underlying fan modes
 
-- **WHEN** the underlying exposes `fan_modes = [on_low, on_high, auto_low, auto_high, off]`
+- **WHEN** no fan-mode select entity is declared
+- **AND** the underlying exposes `fan_modes = [on_low, on_high, auto_low, auto_high, off]`
 - **THEN** the rest-mode select offers exactly those five options
+
+#### Scenario: Options follow the declared select entity
+
+- **WHEN** a fan-mode select entity supplies the list and offers
+  `[low, medium, high]`
+- **THEN** the rest-mode select offers exactly those three options
+
+#### Scenario: Options follow a fallback to the climate
+
+- **WHEN** the declared select entity becomes unusable and the underlying climate
+  exposes `[on_low, on_high]`
+- **THEN** the rest-mode select offers exactly those two options
 
 #### Scenario: Rest mode restored across restarts
 
@@ -31,7 +45,7 @@ A restored option SHALL be kept only when it is still an available `fan_mode`.
 
 #### Scenario: Restored option no longer available
 
-- **WHEN** the restored option is not in the underlying `fan_modes`
+- **WHEN** the restored option is not in the available fan modes
 - **THEN** the entity ignores it and uses the computed default rest mode
 
 ### Requirement: Auto fan enable switch
@@ -62,7 +76,7 @@ underlying climate.
 ### Requirement: Current fan_mode sensor
 
 The plugin SHALL create a single `sensor` entity exposing the `fan_mode` last
-actually sent to the underlying climate by the manager.
+actually sent to the entity driven by the auto fan, whichever entity that is.
 
 The sensor SHALL:
 - have no entity category, so it appears in the "Sensors" section of the VTherm
@@ -76,6 +90,11 @@ The sensor SHALL:
 
 - **WHEN** the manager sends `on_high` to the underlying climate
 - **THEN** the current-`fan_mode` sensor state becomes `on_high`
+
+#### Scenario: Sensor reflects a mode sent to the select
+
+- **WHEN** the manager applies `medium` on the declared fan-mode select entity
+- **THEN** the current-`fan_mode` sensor state becomes `medium`
 
 #### Scenario: Value preserved when disabled
 
@@ -113,9 +132,9 @@ The plugin SHALL attempt entity creation at each cycle, so entities appear as
 soon as their prerequisites are met.
 
 The switch, the sensor, the hysteresis number and the minimum delay number do
-not depend on the `fan_modes` and SHALL be created as soon as their platform
+not depend on the fan modes and SHALL be created as soon as their platform
 callbacks are registered. The threshold numbers and the rest-mode select
-additionally require the underlying `fan_modes`.
+additionally require at least one available fan mode, from either source.
 
 #### Scenario: Underlying publishes fan modes late
 
@@ -123,6 +142,19 @@ additionally require the underlying `fan_modes`.
 - **THEN** the threshold numbers and the rest-mode select are created at that
   moment
 - **AND** the switch, the sensor and the two new numbers were already created
+
+#### Scenario: Declared select publishes options late
+
+- **WHEN** the declared fan-mode select entity publishes its options after
+  several cycles
+- **THEN** the threshold numbers and the rest-mode select are created at that
+  moment
+
+#### Scenario: Fan modes disappear
+
+- **WHEN** no fan mode is available any more
+- **THEN** no new threshold number or rest-mode select is created
+- **AND** the switch, the sensor and the two numbers keep working
 
 #### Scenario: Entities are created only once
 

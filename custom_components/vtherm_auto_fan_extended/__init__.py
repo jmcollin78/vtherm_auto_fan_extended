@@ -34,6 +34,7 @@ from .const import (
 from .dashboard import async_register_dashboard, async_unregister_dashboard
 from .websocket_api import async_setup_commands, async_unregister_commands
 from .factory import AutoFanManagerFactory
+from .registry import discard_platforms, get_manager
 
 VT_DOMAIN = "versatile_thermostat"
 
@@ -78,22 +79,39 @@ def _unregister_factory(hass: HomeAssistant) -> None:
     _ensure_domain_data(hass)[DATA_FACTORY_REGISTERED] = False
 
 
+def _vtherm_entry_id(hass: HomeAssistant, target_uid: str) -> str | None:
+    """Return the config entry id of the VTherm a target unique_id names.
+
+    A VTherm takes its ``unique_id`` from its own config entry id, but the
+    config entry does not keep the unique_id, so the entity registry is the
+    only place the two can be joined.
+    """
+    ent_reg = er.async_get(hass)
+    entity_id = ent_reg.async_get_entity_id(Platform.CLIMATE, VT_DOMAIN, target_uid)
+    if entity_id is None:
+        return None
+    return getattr(ent_reg.async_get(entity_id), "config_entry_id", None)
+
+
 async def _reload_auto_fan_vtherms(
     hass: HomeAssistant,
     source_entry: ConfigEntry | None = None,
 ) -> None:
     """Reload over_climate VTherm entries so they pick up the auto fan config."""
-    target_unique_id: str | None = None
+    target_uid: str | None = None
     if source_entry is not None:
-        target_unique_id = source_entry.data.get(CONF_TARGET_VTHERM)
+        target_uid = source_entry.data.get(CONF_TARGET_VTHERM)
 
     reload_tasks = []
-    for entry in hass.config_entries.async_entries(VT_DOMAIN):
-        if entry.data.get(CONF_THERMOSTAT_TYPE) != CONF_THERMOSTAT_CLIMATE:
-            continue
-        if target_unique_id is not None and entry.unique_id != target_unique_id:
-            continue
-        reload_tasks.append(hass.config_entries.async_reload(entry.entry_id))
+    if target_uid is not None:
+        entry_id = _vtherm_entry_id(hass, target_uid)
+        if entry_id is not None:
+            reload_tasks.append(hass.config_entries.async_reload(entry_id))
+    else:
+        for entry in hass.config_entries.async_entries(VT_DOMAIN):
+            if entry.data.get(CONF_THERMOSTAT_TYPE) != CONF_THERMOSTAT_CLIMATE:
+                continue
+            reload_tasks.append(hass.config_entries.async_reload(entry.entry_id))
 
     if reload_tasks:
         await asyncio.gather(*reload_tasks)
@@ -200,6 +218,16 @@ async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a vtherm_auto_fan_extended config entry."""
     await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+    # The manager is owned by the VTherm and outlives this entry, so it must
+    # forget the entities the platforms just destroyed; otherwise it would
+    # consider them created forever and never create them again after a reload.
+    target_uid = entry.data.get(CONF_TARGET_VTHERM)
+    if target_uid is not None:
+        manager = get_manager(hass, target_uid)
+        if manager is not None:
+            manager.reset_entities()
+        discard_platforms(hass, target_uid)
 
     data = _ensure_domain_data(hass)
     data.pop(entry.entry_id, None)
