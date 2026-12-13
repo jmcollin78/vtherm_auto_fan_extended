@@ -169,8 +169,10 @@ under the `auto_fan` identifier, and SHALL only create a manager for
 `over_climate` thermostats, which are the only ones whose fan speeds the plugin
 can drive.
 
-The factory registration SHALL be idempotent, and the last unloaded config entry
-SHALL trigger the factory unregister and a reload of the affected VTherms.
+The factory registration SHALL be idempotent. Reloading the sole config entry
+SHALL keep the factory registered and SHALL NOT reload unrelated `over_climate`
+VTherms. Removing or disabling the last active config entry SHALL trigger the
+factory unregister and a reload of the affected `over_climate` VTherms.
 
 #### Scenario: Only over_climate is eligible
 
@@ -188,11 +190,18 @@ SHALL trigger the factory unregister and a reload of the affected VTherms.
 - **WHEN** the factory is registered while it is already registered
 - **THEN** no duplicate registration occurs
 
-#### Scenario: Last entry unloaded
+#### Scenario: Sole entry reloaded
 
-- **WHEN** the last configuration entry of the plugin is unloaded
+- **WHEN** the sole configuration entry of the plugin is reloaded
+- **THEN** the feature manager factory stays registered across the unload
+- **AND** only the targeted VTherm entry is reloaded
+
+#### Scenario: Last active entry removed or disabled
+
+- **WHEN** the last active configuration entry of the plugin is removed or
+  disabled
 - **THEN** the feature manager factory is unregistered
-- **AND** the affected VTherm entries are reloaded
+- **AND** the affected `over_climate` VTherm entries are reloaded
 
 ### Requirement: An unload makes the manager forget its entities
 

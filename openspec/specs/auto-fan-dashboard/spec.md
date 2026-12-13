@@ -36,8 +36,9 @@ The plugin SHALL NOT log an error for the sole absence of the dashboard.
 The plugin SHALL register its UI plugin at most once whatever the number of
 config entries, using the same identifier in Python and in the dashboard.
 
-The plugin SHALL unregister its contribution only when the last config entry is
-unloaded.
+The plugin SHALL unregister its contribution only when the last active config
+entry is removed or disabled, and SHALL keep it registered across a reload of
+the sole config entry.
 
 #### Scenario: Several entries, one registration
 

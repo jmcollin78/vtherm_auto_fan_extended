@@ -11,8 +11,12 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import Mock
 
+from homeassistant.config_entries import ConfigEntryDisabler
+from homeassistant.core import CoreState
 from homeassistant.helpers import entity_registry
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from vtherm_api.vtherm_api import VThermAPI
 
 import custom_components.vtherm_auto_fan_extended as init_module
 from custom_components.vtherm_auto_fan_extended import (
@@ -23,7 +27,9 @@ from custom_components.vtherm_auto_fan_extended.const import (
     CONF_TARGET_VTHERM,
     CONF_THERMOSTAT_CLIMATE,
     CONF_THERMOSTAT_TYPE,
+    DATA_FACTORY_REGISTERED,
     DOMAIN,
+    FEATURE_MANAGER_AUTO_FAN,
     PLATFORM_SWITCH,
 )
 from custom_components.vtherm_auto_fan_extended.registry import (
@@ -164,3 +170,155 @@ async def test_unload_without_a_target_leaves_the_registries_alone(hass) -> None
     assert await init_module.async_unload_entry(hass, entry) is True
 
     assert UID in add_entities_registry(hass)
+
+
+async def test_reloading_sole_entry_keeps_factory_and_reloads_only_target(
+    hass, monkeypatch
+) -> None:
+    """Reloading the sole plugin entry must not drop the factory or reload other VTherms."""
+    VThermAPI._hass = None
+    try:
+        salon = _vtherm_entry()
+        salon.add_to_hass(hass)
+        chambre = _vtherm_entry()
+        chambre.add_to_hass(hass)
+        _register_climate(hass, UID, salon)
+        _register_climate(hass, OTHER_UID, chambre)
+
+        entry = _plugin_entry(UID)
+        entry.add_to_hass(hass)
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry.entry_id
+        assert init_module._register_factory(hass) is True
+
+        reloads: list[str] = []
+        _record_reloads(hass, monkeypatch, reloads)
+
+        assert await init_module.async_unload_entry(hass, entry) is True
+
+        api = VThermAPI.get_vtherm_api(hass)
+        assert api is not None
+        assert api.get_feature_manager(FEATURE_MANAGER_AUTO_FAN) is not None
+        assert hass.data[DOMAIN][DATA_FACTORY_REGISTERED] is True
+        assert reloads == []
+
+        async def _noop_forward(_entry, _platforms) -> None:
+            return None
+
+        monkeypatch.setattr(
+            hass.config_entries, "async_forward_entry_setups", _noop_forward
+        )
+        hass.state = CoreState.running
+        assert await init_module.async_setup_entry(hass, entry) is True
+
+        assert api.get_feature_manager(FEATURE_MANAGER_AUTO_FAN) is not None
+        assert reloads == [salon.entry_id]
+    finally:
+        VThermAPI._hass = None
+
+
+async def test_removing_sole_entry_unregisters_factory_and_reloads_over_climate_vtherms(
+    hass, monkeypatch
+) -> None:
+    """Deleting the last active entry unregisters the factory and refreshes all over_climate VTherms."""
+    VThermAPI._hass = None
+    try:
+        salon = _vtherm_entry()
+        salon.add_to_hass(hass)
+        chambre = _vtherm_entry()
+        chambre.add_to_hass(hass)
+        valve = _vtherm_entry("thermostat_over_valve")
+        valve.add_to_hass(hass)
+
+        entry = _plugin_entry(UID)
+        entry.add_to_hass(hass)
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry.entry_id
+        assert init_module._register_factory(hass) is True
+
+        reloads: list[str] = []
+        _record_reloads(hass, monkeypatch, reloads)
+        hass.state = CoreState.running
+
+        assert await init_module.async_unload_entry(hass, entry) is True
+        assert reloads == []
+
+        await init_module.async_remove_entry(hass, entry)
+
+        api = VThermAPI.get_vtherm_api(hass)
+        assert api is not None
+        assert api.get_feature_manager(FEATURE_MANAGER_AUTO_FAN) is None
+        assert hass.data[DOMAIN][DATA_FACTORY_REGISTERED] is False
+        assert reloads == [salon.entry_id, chambre.entry_id]
+    finally:
+        VThermAPI._hass = None
+
+
+async def test_disabling_sole_entry_unregisters_factory_and_reloads_once(
+    hass, monkeypatch
+) -> None:
+    """Disabling the last active entry tears down immediately; removing it later does not reload again."""
+    VThermAPI._hass = None
+    try:
+        salon = _vtherm_entry()
+        salon.add_to_hass(hass)
+        chambre = _vtherm_entry()
+        chambre.add_to_hass(hass)
+
+        entry = _plugin_entry(UID)
+        entry.add_to_hass(hass)
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry.entry_id
+        assert init_module._register_factory(hass) is True
+
+        reloads: list[str] = []
+        _record_reloads(hass, monkeypatch, reloads)
+        hass.state = CoreState.running
+
+        entry.disabled_by = ConfigEntryDisabler.USER
+        assert await init_module.async_unload_entry(hass, entry) is True
+
+        api = VThermAPI.get_vtherm_api(hass)
+        assert api is not None
+        assert api.get_feature_manager(FEATURE_MANAGER_AUTO_FAN) is None
+        assert hass.data[DOMAIN][DATA_FACTORY_REGISTERED] is False
+        assert reloads == [salon.entry_id, chambre.entry_id]
+
+        reloads.clear()
+        await init_module.async_remove_entry(hass, entry)
+        assert reloads == []
+    finally:
+        VThermAPI._hass = None
+
+
+async def test_removing_one_of_two_entries_keeps_factory_registered(
+    hass, monkeypatch
+) -> None:
+    """Removing one entry while another remains loaded leaves the factory and other VTherms untouched."""
+    VThermAPI._hass = None
+    try:
+        salon = _vtherm_entry()
+        salon.add_to_hass(hass)
+        chambre = _vtherm_entry()
+        chambre.add_to_hass(hass)
+
+        entry_1 = _plugin_entry(UID)
+        entry_1.add_to_hass(hass)
+        entry_2 = _plugin_entry(OTHER_UID)
+        entry_2.add_to_hass(hass)
+        data = hass.data.setdefault(DOMAIN, {})
+        data[entry_1.entry_id] = entry_1.entry_id
+        data[entry_2.entry_id] = entry_2.entry_id
+        assert init_module._register_factory(hass) is True
+
+        reloads: list[str] = []
+        _record_reloads(hass, monkeypatch, reloads)
+        hass.state = CoreState.running
+
+        assert await init_module.async_unload_entry(hass, entry_1) is True
+        await init_module.async_remove_entry(hass, entry_1)
+
+        api = VThermAPI.get_vtherm_api(hass)
+        assert api is not None
+        assert api.get_feature_manager(FEATURE_MANAGER_AUTO_FAN) is not None
+        assert hass.data[DOMAIN][DATA_FACTORY_REGISTERED] is True
+        assert reloads == []
+    finally:
+        VThermAPI._hass = None
