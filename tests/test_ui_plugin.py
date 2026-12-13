@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 import custom_components.vtherm_auto_fan_extended as init_module
+from custom_components.vtherm_auto_fan_extended import dashboard as dashboard_module
 from custom_components.vtherm_auto_fan_extended.const import (
     BUNDLE_NAME,
     DASHBOARD_DOMAIN,
@@ -19,6 +22,7 @@ from custom_components.vtherm_auto_fan_extended.const import (
     WWW_DIR,
 )
 from custom_components.vtherm_auto_fan_extended.dashboard import (
+    async_manifest_version,
     async_register_dashboard,
     async_unregister_dashboard,
     bundle_url,
@@ -67,6 +71,12 @@ class FakeHass:
         )
         self.http = FakeHttp() if with_http else None
         self.config_entries = FakeConfigEntries()
+        self.executor_calls: list = []
+
+    async def async_add_executor_job(self, target, *args):
+        """Record and execute a synchronous callable off the event loop."""
+        self.executor_calls.append(target)
+        return target(*args)
 
 
 @pytest.fixture(autouse=True)
@@ -196,3 +206,77 @@ def test_served_url_differs_between_two_versions() -> None:
     assert first == f"{STATIC_URL}/{BUNDLE_NAME}?v=0.1.0"
     assert second == f"{STATIC_URL}/{BUNDLE_NAME}?v=1.1.0"
     assert first != second
+
+
+async def test_manifest_version_read_runs_in_executor() -> None:
+    """Reading manifest.json during registration must go through the executor."""
+    hass = FakeHass()
+
+    assert await async_register_dashboard(hass) is True
+    assert hass.executor_calls == [manifest_version]
+
+    hass.executor_calls.clear()
+    assert await async_register_dashboard(hass, version="9.9.9") is True
+    assert hass.executor_calls == []
+
+
+async def test_async_manifest_version_runs_off_the_event_loop_thread(
+    hass, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reading the manifest on a real HomeAssistant instance runs in a worker thread."""
+    loop_thread = threading.current_thread()
+    caller_threads: list[threading.Thread] = []
+    real_manifest_version = dashboard_module.manifest_version
+
+    def _recording_manifest_version() -> str:
+        caller_threads.append(threading.current_thread())
+        return real_manifest_version()
+
+    monkeypatch.setattr(
+        dashboard_module, "manifest_version", _recording_manifest_version
+    )
+    caplog.set_level(logging.WARNING, logger="homeassistant.util.loop")
+
+    version = await async_manifest_version(hass)
+
+    assert version == real_manifest_version()
+    assert len(caller_threads) == 1
+    assert caller_threads[0] is not loop_thread
+    assert not [
+        record
+        for record in caplog.records
+        if "Detected blocking call" in record.getMessage()
+    ]
+
+
+async def test_register_dashboard_on_real_hass_does_not_block_event_loop(
+    hass, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Registering the UI plugin on a real hass reads manifest.json off the event loop."""
+    loop_thread = threading.current_thread()
+    caller_threads: list[threading.Thread] = []
+    real_manifest_version = dashboard_module.manifest_version
+
+    def _recording_manifest_version() -> str:
+        caller_threads.append(threading.current_thread())
+        return real_manifest_version()
+
+    monkeypatch.setattr(
+        dashboard_module, "manifest_version", _recording_manifest_version
+    )
+    hass.config.components.add(DASHBOARD_DOMAIN)
+    hass.http = FakeHttp()
+    caplog.set_level(logging.WARNING, logger="homeassistant.util.loop")
+
+    assert await async_register_dashboard(hass) is True
+
+    assert len(caller_threads) == 1
+    assert caller_threads[0] is not loop_thread
+    assert not [
+        record
+        for record in caplog.records
+        if "Detected blocking call" in record.getMessage()
+    ]
+    plugins = _api(hass).get_ui_plugins()
+    assert len(plugins) == 1
+    assert plugins[0].js_url == bundle_url(real_manifest_version())
