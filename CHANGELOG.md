@@ -12,6 +12,29 @@ its section is dated and moved here from `[Unreleased]`.
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-13
+
+Consolidates all features and fixes introduced in `1.2.0-beta1` (#11, #12) and
+adds the following fixes and dependency updates:
+
+### Fixed
+
+- **Non-blocking `manifest.json` read at startup (#14, fixes #13).** Reading the
+  integration version in `dashboard.py` now runs in Home Assistant's executor
+  thread via `hass.async_add_executor_job`, eliminating the blocking-call
+  warning logged during startup.
+- **Keep the shared factory registered when reloading the sole config entry
+  (#15).** Reloading the only `vtherm_auto_fan_extended` config entry no longer
+  unregisters the shared `AutoFanManagerFactory`, dashboard plugin or WebSocket
+  commands, and no longer reloads unrelated `over_climate` VTherms. Global
+  teardown now runs only when the last active config entry is removed
+  (`async_remove_entry`) or disabled (`entry.disabled_by`).
+
+### Changed
+
+- Updated `vtherm_api` dependency constraint to `>=0.14.1` and
+  `@vtherm/dashboard-sdk` to `^0.4.0`.
+
 ## [1.2.0-beta1] — 2026-12-12
 
 ### Added
@@ -286,7 +309,8 @@ never applied. Keep one of the two settings at `0` when this matters.
   Thermostat, with one threshold number entity per fan mode.
 - Configurable fan mode exclusion list.
 
-[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.2.0-beta1...HEAD
+[Unreleased]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.2.0-beta1...v1.2.0
 [1.2.0-beta1]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.1.0...v1.2.0-beta1
 [1.1.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jmcollin78/vtherm_auto_fan_extended/compare/0.1.2...v1.0.0
