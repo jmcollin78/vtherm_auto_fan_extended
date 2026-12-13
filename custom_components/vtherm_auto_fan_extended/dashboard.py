@@ -43,6 +43,11 @@ def manifest_version() -> str:
         return str(json.load(manifest_file).get("version", "0"))
 
 
+async def async_manifest_version(hass: HomeAssistant) -> str:
+    """Return the integration version without blocking the event loop."""
+    return await hass.async_add_executor_job(manifest_version)
+
+
 def bundle_url(version: str) -> str:
     """Return the URL the dashboard loads the plugin bundle from."""
     return f"{STATIC_URL}/{BUNDLE_NAME}?v={version}"
@@ -53,7 +58,9 @@ def dashboard_available(hass: HomeAssistant) -> bool:
     return DASHBOARD_DOMAIN in hass.config.components
 
 
-async def async_register_dashboard(hass: HomeAssistant, version: str | None = None) -> bool:
+async def async_register_dashboard(
+    hass: HomeAssistant, version: str | None = None
+) -> bool:
     """Serve the bundle and declare the plugin, once per Home Assistant instance.
 
     Returns ``True`` when the plugin is declared. A missing dashboard, a missing
@@ -80,7 +87,9 @@ async def async_register_dashboard(hass: HomeAssistant, version: str | None = No
         )
         return False
 
-    plugin_version = version if version is not None else manifest_version()
+    plugin_version = (
+        version if version is not None else await async_manifest_version(hass)
+    )
     url = bundle_url(plugin_version)
     if (
         data.get(DATA_UI_PLUGIN_REGISTERED) is True
