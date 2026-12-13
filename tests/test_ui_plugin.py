@@ -96,9 +96,9 @@ def _api(hass: FakeHass) -> VThermAPI:
     return api
 
 
-def _entry(entry_id: str) -> SimpleNamespace:
-    """Build a fake config entry accepted by the unload path."""
-    return SimpleNamespace(entry_id=entry_id, data={})
+def _entry(entry_id: str, *, disabled_by: str | None = None) -> SimpleNamespace:
+    """Build a fake config entry accepted by the unload and remove paths."""
+    return SimpleNamespace(entry_id=entry_id, data={}, disabled_by=disabled_by)
 
 
 async def test_absent_dashboard_is_a_silent_noop() -> None:
@@ -162,8 +162,8 @@ async def test_registration_restores_a_withdrawn_declaration() -> None:
     assert len(_api(hass).get_ui_plugins()) == 1
 
 
-async def test_three_entries_keep_the_plugin_until_the_last_unload() -> None:
-    """The declaration survives until every config entry is unloaded."""
+async def test_three_entries_keep_the_plugin_until_the_last_removal() -> None:
+    """The declaration survives reloads and stays until the last entry is removed."""
     hass = FakeHass()
     assert await async_register_dashboard(hass) is True
 
@@ -172,16 +172,39 @@ async def test_three_entries_keep_the_plugin_until_the_last_unload() -> None:
         data[entry_id] = entry_id
 
     for entry_id in ("entry-1", "entry-2"):
-        assert await init_module.async_unload_entry(hass, _entry(entry_id)) is True
+        entry = _entry(entry_id)
+        assert await init_module.async_unload_entry(hass, entry) is True
+        await init_module.async_remove_entry(hass, entry)
         assert len(_api(hass).get_ui_plugins()) == 1
 
-    assert await init_module.async_unload_entry(hass, _entry("entry-3")) is True
+    last_entry = _entry("entry-3")
+    # Unloading without removal (reload path) keeps the plugin registered.
+    assert await init_module.async_unload_entry(hass, last_entry) is True
+    assert len(_api(hass).get_ui_plugins()) == 1
 
+    # Removing the last entry withdraws the declaration.
+    await init_module.async_remove_entry(hass, last_entry)
     assert _api(hass).get_ui_plugins() == []
     assert hass.data[DOMAIN][DATA_UI_PLUGIN_REGISTERED] is False
 
     assert await async_register_dashboard(hass) is True
     assert len(_api(hass).get_ui_plugins()) == 1
+
+
+async def test_disabling_the_last_entry_unregisters_the_plugin() -> None:
+    """Disabling the last active config entry withdraws the UI plugin."""
+    hass = FakeHass()
+    assert await async_register_dashboard(hass) is True
+    hass.data.setdefault(DOMAIN, {})["entry-1"] = "entry-1"
+
+    assert (
+        await init_module.async_unload_entry(
+            hass, _entry("entry-1", disabled_by="user")
+        )
+        is True
+    )
+    assert _api(hass).get_ui_plugins() == []
+    assert hass.data[DOMAIN][DATA_UI_PLUGIN_REGISTERED] is False
 
 
 async def test_unregister_without_declaration_is_a_noop() -> None:

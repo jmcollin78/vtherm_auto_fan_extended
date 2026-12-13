@@ -215,6 +215,37 @@ async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+_DOMAIN_STATE_KEYS = frozenset(
+    {
+        DATA_FACTORY_REGISTERED,
+        DATA_MANAGERS,
+        DATA_ADD_ENTITIES,
+        DATA_ENTITIES,
+        DATA_UI_STATIC_REGISTERED,
+        DATA_UI_PLUGIN_REGISTERED,
+        DATA_UI_PLUGIN_URL,
+        DATA_WEBSOCKET_REGISTERED,
+    }
+)
+
+
+def _has_loaded_entries(hass: HomeAssistant) -> bool:
+    """Return True while at least one plugin config entry remains loaded."""
+    data = _ensure_domain_data(hass)
+    return any(key not in _DOMAIN_STATE_KEYS for key in data)
+
+
+async def _async_teardown_integration(hass: HomeAssistant) -> None:
+    """Unregister shared plugin hooks once no config entry remains active."""
+    data = _ensure_domain_data(hass)
+    was_registered = bool(data.get(DATA_FACTORY_REGISTERED))
+    _unregister_factory(hass)
+    async_unregister_dashboard(hass)
+    async_unregister_commands(hass)
+    if was_registered and getattr(hass, "state", None) == CoreState.running:
+        await _reload_auto_fan_vtherms(hass)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a vtherm_auto_fan_extended config entry."""
     await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
@@ -232,25 +263,22 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = _ensure_domain_data(hass)
     data.pop(entry.entry_id, None)
 
-    remaining = [
-        key
-        for key in data
-        if key
-        not in (
-            DATA_FACTORY_REGISTERED,
-            DATA_MANAGERS,
-            DATA_ADD_ENTITIES,
-            DATA_ENTITIES,
-            DATA_UI_STATIC_REGISTERED,
-            DATA_UI_PLUGIN_REGISTERED,
-            DATA_UI_PLUGIN_URL,
-            DATA_WEBSOCKET_REGISTERED,
-        )
-    ]
-    if not remaining:
-        _unregister_factory(hass)
-        async_unregister_dashboard(hass)
-        async_unregister_commands(hass)
-        await _reload_auto_fan_vtherms(hass)
+    # Home Assistant also calls async_unload_entry during a reload, where the
+    # entry is immediately set up again. Tearing down the shared factory on
+    # reload would reload every over_climate VTherm while the factory is absent
+    # and race with async_setup_entry. Only tear down here when the last active
+    # entry is disabled; removal is handled in async_remove_entry.
+    if (
+        not _has_loaded_entries(hass)
+        and getattr(entry, "disabled_by", None) is not None
+    ):
+        await _async_teardown_integration(hass)
 
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clean up shared plugin hooks when the last active config entry is removed."""
+    del entry
+    if not _has_loaded_entries(hass):
+        await _async_teardown_integration(hass)
