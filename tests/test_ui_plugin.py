@@ -63,7 +63,9 @@ class FakeConfig:
 class FakeHass:
     """Minimal hass stub with data storage, components and http."""
 
-    def __init__(self, components: list[str] | None = None, with_http: bool = True) -> None:
+    def __init__(
+        self, components: list[str] | None = None, with_http: bool = True
+    ) -> None:
         """Initialize the data mapping and the requested components."""
         self.data: dict = {}
         self.config = FakeConfig(

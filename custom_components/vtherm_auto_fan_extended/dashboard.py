@@ -58,7 +58,9 @@ def dashboard_available(hass: HomeAssistant) -> bool:
     return DASHBOARD_DOMAIN in hass.config.components
 
 
-async def async_register_dashboard(hass: HomeAssistant, version: str | None = None) -> bool:
+async def async_register_dashboard(
+    hass: HomeAssistant, version: str | None = None
+) -> bool:
     """Serve the bundle and declare the plugin, once per Home Assistant instance.
 
     Returns ``True`` when the plugin is declared. A missing dashboard, a missing
