@@ -12,6 +12,30 @@ its section is dated and moved here from `[Unreleased]`.
 
 ## [Unreleased]
 
+## [1.3.0] — 2027-01-01
+
+### Fixed
+
+- Fan speed selection now uses the VTherm target temperature rather than the
+  underlying climate's regulated target (#18, fixes #17). When the VTherm
+  target is unavailable, no fan-mode command is sent.
+
+### Upgrade
+
+- Fan speeds may change when the regulated target differs from the VTherm
+  target. Review the configured fan-mode thresholds after updating.
+
+### Dependencies and maintenance
+
+- Updated the development dependency on `vtherm_api` to `>=0.15.0`, `colorlog`
+  to `6.12.0` and `@vtherm/dashboard-sdk` to `^0.5.2`. The Home Assistant
+  version constraint is unchanged.
+- Updated the UI development tools to happy-dom 21, TypeScript 7, Vite 8 and
+  Vitest 5. UI development now requires Node.js `^22.12.0 || ^24.0.0 ||
+  >=26.0.0`.
+- Pinned `habluetooth==7.2.2` in test dependencies to keep the Home Assistant
+  test plugin compatible.
+
 ## [1.2.0] — 2026-12-13
 
 Consolidates all features and fixes introduced in `1.2.0-beta1` (#11, #12) and
