@@ -532,9 +532,7 @@ class AutoFanFeatureManager:
         if not fan_modes or not self._enabled():
             return False
 
-        target = self._vtherm.regulated_target_temperature
-        if target is None:
-            target = self._vtherm.target_temperature
+        target = self._vtherm.target_temperature
         current = self._current_temperature_for_gap()
         if target is None or current is None:
             return False

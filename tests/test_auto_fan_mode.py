@@ -319,6 +319,35 @@ async def test_evaluate_missing_temperature_returns_false() -> None:
     assert runtime.sent_fan_modes == []
 
 
+async def test_evaluate_uses_vtherm_target_when_regulated_target_differs() -> None:
+    """The fan gap uses the VTherm target, not the underlying target."""
+    manager, runtime = _setup(
+        ON_OFF_MODES,
+        ON_OFF_THRESHOLDS,
+        "off",
+        target=21.5,
+        current=20.5,
+        ema_temperature=20.5,
+    )
+    runtime.regulated_target_temperature = 22.5
+
+    assert await manager._evaluate() is True  # noqa: SLF001
+    assert runtime.sent_fan_modes == ["on_low"]
+    assert manager._last_target_temperature == 21.5  # noqa: SLF001
+    assert manager._last_dtemp == 1.0  # noqa: SLF001
+
+
+async def test_evaluate_missing_vtherm_target_ignores_regulated_target() -> None:
+    """A regulated target must not substitute for a missing VTherm target."""
+    manager, runtime = _setup(
+        ON_OFF_MODES, ON_OFF_THRESHOLDS, "off", target=None, current=20.5
+    )
+    runtime.regulated_target_temperature = 22.5
+
+    assert await manager._evaluate() is False  # noqa: SLF001
+    assert runtime.sent_fan_modes == []
+
+
 async def test_evaluate_rest_mode_disappeared_falls_back() -> None:
     """A rest mode that is not available anymore falls back to a valid mode."""
     manager, runtime = _setup(
