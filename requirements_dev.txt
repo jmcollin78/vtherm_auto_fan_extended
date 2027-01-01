@@ -7,7 +7,7 @@ home-assistant-frontend
 debugpy
 
 # Colorized output used by `hass --script check_config`
-colorlog==6.10.1
+colorlog==6.12.0
 
 # JPEG acceleration (required by the camera component)
 # Use 1.x for libjpeg-turbo 2.x compatibility.
@@ -20,4 +20,4 @@ ha-ffmpeg
 pymicro_vad
 pyspeex_noise
 radios
-vtherm_api>=0.14.1
+vtherm_api>=0.15.0
